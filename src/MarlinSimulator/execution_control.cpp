@@ -29,8 +29,10 @@ extern "C" void TIMER0_IRQHandler();
 extern "C" void TIMER1_IRQHandler();
 extern void SYSTICK_IRQHandler();
 extern void EXTI_IRQHandler();
+extern void ACCEL_IRQHandler();
 // External Interrupts (attachInterrupt) rank just below the stepper ISR, see hardware/ExternalInterrupts.h
-std::array<KernelTimer, 5> Kernel::Timers::timers({KernelTimer{"Stepper ISR", TIMER0_IRQHandler, 1}, {"Temperature ISR", TIMER1_IRQHandler, 10}, {"SysTick", SYSTICK_IRQHandler, 5}, {"Marlin Loop", marlin_loop, 100}, {"External Interrupts", EXTI_IRQHandler, 2}});
+// The Accelerometer timer only runs with --accel-port, see hardware/Accelerometer.h
+std::array<KernelTimer, 6> Kernel::Timers::timers({KernelTimer{"Stepper ISR", TIMER0_IRQHandler, 1}, {"Temperature ISR", TIMER1_IRQHandler, 10}, {"SysTick", SYSTICK_IRQHandler, 5}, {"Marlin Loop", marlin_loop, 100}, {"External Interrupts", EXTI_IRQHandler, 2}, {"Accelerometer", ACCEL_IRQHandler, 3}});
 
 bool Kernel::timers_active = true;
 std::deque<KernelTimer*> Kernel::isr_stack;

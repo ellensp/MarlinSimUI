@@ -15,6 +15,7 @@
 #include "machine_model.h"
 #include "thermal_fault_blink.h"
 #include "webcam.h"
+#include "hardware/Accelerometer.h"
 
 RawSocketSerial net_serial{};
 
@@ -69,6 +70,7 @@ struct CommandLineOptions {
   uint16_t serial_port = 8099;  // historical default for the raw G-code socket
   uint16_t agent_port  = 0;     // 0 = agent interface disabled
   uint16_t webcam_port = 0;     // 0 = webcam off at start (the Viewport menu can turn it on)
+  uint16_t accel_port  = 0;     // 0 = no USB accelerometer
   bool audio_enabled   = true;
 };
 
@@ -80,6 +82,8 @@ static void print_usage(const char* argv0) {
   printf("                      (also settable via MARLIN_SIM_AGENT_PORT)\n");
   printf("  --webcam-port <n>   Serve the Viewport as a webcam on port <n> (snapshot and MJPEG stream)\n");
   printf("                      (also settable via MARLIN_SIM_WEBCAM_PORT). Off by default; the Viewport menu uses the serial port + 2\n");
+  printf("  --accel-port <n>    Serve a simulated USB accelerometer on port <n>, for the Marlin USB Resonance Tester\n");
+  printf("                      (also settable via MARLIN_SIM_ACCEL_PORT)\n");
   printf("  --no-audio          Disable audio/buzzer emulation\n");
   printf("  --machine <type>    Printer model in the Viewport: bedslinger, cube, delta, scara, belt, toolchanger\n");
   printf("                      (default: from the Marlin configuration; DELTA, SCARA and BELTPRINTER builds allow only their own)\n");
@@ -102,6 +106,7 @@ static bool parse_command_line(int argc, char** argv, CommandLineOptions& option
   env_port("MARLIN_SIM_SERIAL_PORT", options.serial_port);
   env_port("MARLIN_SIM_AGENT_PORT", options.agent_port);
   env_port("MARLIN_SIM_WEBCAM_PORT", options.webcam_port);
+  env_port("MARLIN_SIM_ACCEL_PORT", options.accel_port);
 
   for (int i = 1; i < argc; ++i) {
     const char* arg = argv[i];
@@ -128,6 +133,9 @@ static bool parse_command_line(int argc, char** argv, CommandLineOptions& option
     }
     else if (strcmp(arg, "--webcam-port") == 0) {
       if (!next_port(options.webcam_port)) return false;
+    }
+    else if (strcmp(arg, "--accel-port") == 0) {
+      if (!next_port(options.accel_port)) return false;
     }
     else if (strcmp(arg, "--no-audio") == 0) {
       options.audio_enabled = false;
@@ -198,6 +206,8 @@ int main(int argc, char** argv) {
   webcam::set_default_port(uint16_t(options.serial_port + 2));
   if (options.webcam_port) webcam::enable(options.webcam_port);  // non-fatal on failure
 
+  if (options.accel_port) Accelerometer::listen(options.accel_port);  // non-fatal on failure
+
   Application app;
   std::thread simulation_loop(simulation_main);
 
@@ -212,6 +222,7 @@ int main(int argc, char** argv) {
   simulation_loop.join();
   agent::server.stop();
   webcam::shutdown();
+  Accelerometer::shutdown();
   net_serial.stop();
 
   SDLNet_Quit();

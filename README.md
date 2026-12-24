@@ -167,6 +167,15 @@ read back and encoded while a client is asking for them, and only while the View
 Unlike the agent interface, the webcam listens on all interfaces, so a host in a Docker container can
 reach it as `host.docker.internal`. It only serves images and can't send G-code or change anything.
 
+### USB accelerometer
+
+Start the simulator with `--accel-port <n>` (or `MARLIN_SIM_ACCEL_PORT`) for a simulated accelerometer
+on the toolhead. It sends the same data as the board of the
+[Marlin USB Resonance Tester](https://github.com/dbuezas/usb-Input-shaper-calibrator), on a TCP port
+that pyserial opens as `socket://<host>:<port>`. Each axis rings at its own frequency (55 Hz on X and
+42 Hz on Y to start), so a resonance test (`M495`) has something to find. Set the frequency, damping
+and noise in the **Accelerometer** component, or with `POST /component/Accelerometer`.
+
 ### Other improvements
 
 - The window opens maximized.

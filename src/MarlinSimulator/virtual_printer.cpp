@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <imgui.h>
 
+#include "hardware/Accelerometer.h"
 #include "hardware/Button.h"
 #include "hardware/StepperDriver.h"
 #include "hardware/EndStop.h"
@@ -337,6 +338,8 @@ void VirtualPrinter::build() {
       root->add_component<EndStop>("Endstop(Z Max)", Z_MAX_PIN, !Z_MAX_ENDSTOP_HIT_STATE, [kinematics](){ return kinematics->state.effector_position[0].position.z >= Z_MAX_POS; });
     #endif
   #endif
+
+  root->add_component<Accelerometer>("Accelerometer", [kinematics](){ return kinematics->state.position; });
 
   auto print_bed = root->add_component<PrintBed>("Print Bed", glm::vec2{X_BED_SIZE, Y_BED_SIZE});
 
