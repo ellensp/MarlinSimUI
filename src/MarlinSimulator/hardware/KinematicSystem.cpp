@@ -822,6 +822,10 @@ DeltaKinematicSystem::DeltaKinematicSystem(std::function<void(kinematic_state&)>
 
   collect_steppers();
 
+  // Marlin's XY is centered on the bed and the simulator's bed starts at 0,0.
+  // The agent interface, cutter, pen and filament changer take positions in Marlin's frame.
+  world_from_native = { X_BED_SIZE * 0.5f - (X_CENTER), Y_BED_SIZE * 0.5f - (Y_CENTER), 0 };
+
   recalc_delta_settings();
   // The rails' zero is the carriage height with the nozzle tip on the bed at the center,
   // where each arm spans DELTA_RADIUS horizontally: sqrt(rod^2 - radius^2) above the bed.
@@ -838,7 +842,7 @@ void DeltaKinematicSystem::kinematic_update() {
 
   collect_extruders();
 
-  auto cartesian_pos = forward_kinematics(hardware_offset[0].x + carriage.x, hardware_offset[0].y + carriage.y, hardware_offset[0].z + carriage.z) + glm::vec3{X_BED_SIZE / 2, Y_BED_SIZE / 2, 0.0};
+  auto cartesian_pos = forward_kinematics(hardware_offset[0].x + carriage.x, hardware_offset[0].y + carriage.y, hardware_offset[0].z + carriage.z) + world_from_native;
 
 #ifdef SINGLENOZZLE
   for (size_t i = 0; i < EXTRUDERS; ++i) {
