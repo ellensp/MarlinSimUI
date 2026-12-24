@@ -11,7 +11,6 @@ static const char * data_shader_extrusion_gs = R"SHADERSTR(
   in vec4 g_color[];
   out vec4 v_color;
   out vec3 v_normal;
-  out vec4 v_position;
 
   uniform mat4 u_mvp;
   uniform float u_layer_thickness;// = 0.3;
@@ -21,10 +20,10 @@ static const char * data_shader_extrusion_gs = R"SHADERSTR(
   vec4 mvp_vertices[9];
   vec4 vertices[9];
   void emit(const int a, const int b, const int c, const int d) {
-    gl_Position = mvp_vertices[a]; v_position = vertices[a]; EmitVertex();
-    gl_Position = mvp_vertices[b]; v_position = vertices[b]; EmitVertex();
-    gl_Position = mvp_vertices[c]; v_position = vertices[c]; EmitVertex();
-    gl_Position = mvp_vertices[d]; v_position = vertices[d]; EmitVertex();
+    gl_Position = mvp_vertices[a]; EmitVertex();
+    gl_Position = mvp_vertices[b]; EmitVertex();
+    gl_Position = mvp_vertices[c]; EmitVertex();
+    gl_Position = mvp_vertices[d]; EmitVertex();
     EndPrimitive();
   }
 
@@ -113,9 +112,9 @@ static const char * data_shader_extrusion_gs = R"SHADERSTR(
     if (last_segment) emit(2, 3, 6, 7); // thise should be rounded ends of path diamter, not single po
     v_normal = -forward;
     if (first_segment) emit(1, 0, 5, 4);
-    v_normal = -left;
-    emit(3, 1, 7, 5);
     v_normal = left;
+    emit(3, 1, 7, 5);
+    v_normal = -left;
     emit(0, 2, 4, 6);
     v_normal = up;
     emit(0, 1, 2, 3);
@@ -143,38 +142,19 @@ static const char * data_shader_extrusion_fs = R"SHADERSTR(
   in vec4 v_color;
   out vec4 o_color;
   in vec3 v_normal;
-  in vec4 v_position;
 
-  uniform vec3 u_view_position;
+  uniform float u_brightness; // 1 = lit like the machine. Cutter marks are darker.
   void main() {
-      if(v_color.a < 0.1) discard;
+      if (v_color.a < 0.1) discard;
 
-      float ambient_level = 0.1;
-      vec3 ambient_color = vec3(1.0, 0.86, 0.66);
-      vec3 ambient = ambient_color * ambient_level;
-
-      vec3 light_position = vec3(0,300,0);
-      vec3 norm = normalize(v_normal);
-      vec3 light_direction = light_position - v_position.xyz;
-      float d = length(light_direction);
-      float attenuation = 1.0 / ( 1.0 + 0.005 * d); // simplication of 1.0/(1.0 + c1*d + c2*d^2)
-      light_direction = normalize(light_direction);
-      vec3 diffuse_color = ambient_color;
-      float diff = max(dot(norm, light_direction), 0.0);
-      vec3 diffuse = diff * diffuse_color;
-
-      float specular_strength = 0.5;
-      vec3 view_direction = normalize(u_view_position - v_position.xyz);
-      vec3 reflect_direction = reflect(-light_direction, norm);
-
-      float spec = pow(max(dot(view_direction, reflect_direction), 0.0), 32);
-      vec3 specular = specular_strength * spec * diffuse_color;
-
-      if(v_color.a < 0.1) {
-        o_color = vec4(vec3(0.0, 0.0, 1.0) * (ambient + ((diffuse + specular) * attenuation)), v_color.a);
-      } else {
-        o_color = vec4(v_color.rgb * (ambient + ((diffuse + specular) * attenuation)), v_color.a);
-      }
+      // The same lights as the machine (lit.fs)
+      const vec3 key_dir = normalize(vec3(0.45, 1.0, 0.65));  // From above, front-right
+      const vec3 fill_dir = normalize(vec3(-0.6, 0.3, -0.4)); // Soft fill from back-left
+      vec3 n = normalize(v_normal);
+      float key = dot(n, key_dir) * 0.5 + 0.5;
+      float fill = max(dot(n, fill_dir), 0.0);
+      float light = 0.25 + 0.7 * key * key + 0.2 * fill;
+      o_color = vec4(min(v_color.rgb * light * u_brightness, vec3(1.0)), v_color.a);
   })SHADERSTR";
 
 // Pen lines: flat on the bed plane (model space XZ), one GL line per straight piece, drawn as a strip with round ends,

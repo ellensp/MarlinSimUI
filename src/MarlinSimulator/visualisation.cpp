@@ -615,7 +615,7 @@ void Visualisation::update() {
         new_mesh_object->m_shader_instance->set_uniform("u_layer_thickness", &extrude_thickness);
         new_mesh_object->m_shader_instance->set_uniform("u_layer_width", &extrude_width);
         new_mesh_object->m_shader_instance->set_uniform("u_layer_normal", &extrude_layer_normal);
-        new_mesh_object->m_shader_instance->set_uniform("u_view_position", &camera.position);
+        new_mesh_object->m_shader_instance->set_uniform("u_brightness", &filament_brightness);
       }
 
     }
@@ -653,7 +653,7 @@ void Visualisation::update() {
         m->m_shader_instance->set_uniform("u_layer_thickness", thick);
         m->m_shader_instance->set_uniform("u_layer_width", width);
         m->m_shader_instance->set_uniform("u_layer_normal", &extrude_layer_normal);
-        m->m_shader_instance->set_uniform("u_view_position", &camera.position);
+        m->m_shader_instance->set_uniform("u_brightness", &mark_brightness);
       }
       if (auto m = renderer::get_mesh_by_id(trail.mesh)) {
         m->m_visible = cut_trail.is_visible;
