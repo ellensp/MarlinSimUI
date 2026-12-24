@@ -430,6 +430,15 @@ ScaraGeometry MachineModel::default_scara() {
   #endif
 }
 
+RotaryDeltaGeometry MachineModel::default_rotary_delta() {
+  #if ENABLED(ROTARY_DELTA)
+    return { float(ROTARY_DELTA_BASE_RADIUS), float(ROTARY_DELTA_EFFECTOR_RADIUS), float(ROTARY_DELTA_UPPER_ARM),
+             float(ROTARY_DELTA_LOWER_ARM), float(ROTARY_DELTA_HEIGHT), float(PRINTABLE_RADIUS) };
+  #else
+    return { 0, 0, 0, 0, 0, 0 }; // The Rotary Delta model is only available with ROTARY_DELTA
+  #endif
+}
+
 MachineType machine_type_option = MACHINE_TYPE_COUNT;
 float belt_angle_option = 0;
 int bed_mount_option = 0;
@@ -440,6 +449,7 @@ MachineType machine_type_from_name(const char* name) {
   if (n == "cube" || n == "corexy")      return MACHINE_CUBE;
   if (n == "delta")                      return MACHINE_DELTA;
   if (n == "scara")                      return MACHINE_SCARA;
+  if (n == "rotarydelta" || n == "rotary-delta") return MACHINE_ROTARY_DELTA;
   if (n == "belt" || n == "beltprinter") return MACHINE_BELT;
   if (n == "toolchanger" || n == "tools") return MACHINE_TOOLCHANGER;
   if (n == "plotter")                    return MACHINE_PLOTTER;
@@ -459,6 +469,7 @@ const char* MachineModel::type_name(const MachineType type) {
     case MACHINE_PLOTTER:    return "Plotter";
     case MACHINE_POLARGRAPH: return "Hanging Plotter";
     case MACHINE_POLAR:      return "Polar";
+    case MACHINE_ROTARY_DELTA: return "Rotary Delta";
     default:                 return "?";
   }
 }
@@ -469,6 +480,8 @@ const char* MachineModel::type_name(const MachineType type) {
 bool MachineModel::is_available(const MachineType type) {
   #if ENABLED(DELTA)
     return type == MACHINE_DELTA;
+  #elif ENABLED(ROTARY_DELTA)
+    return type == MACHINE_ROTARY_DELTA;
   #elif ENABLED(SCARA)
     return type == MACHINE_SCARA;
   #elif ENABLED(BELTPRINTER)
@@ -489,6 +502,8 @@ bool MachineModel::is_available(const MachineType type) {
 MachineType MachineModel::default_type() {
   #if ENABLED(DELTA)
     return MACHINE_DELTA;
+  #elif ENABLED(ROTARY_DELTA)
+    return MACHINE_ROTARY_DELTA;
   #elif ENABLED(SCARA)
     return MACHINE_SCARA;
   #elif ENABLED(BELTPRINTER)
@@ -703,6 +718,7 @@ void MachineModel::build(const MachineType new_type, std::shared_ptr<renderer::S
     case MACHINE_TOOLCHANGER: build_cube(CubeLayout::for_type(MACHINE_TOOLCHANGER)); break;
     case MACHINE_DELTA: build_delta(); break;
     case MACHINE_SCARA: build_scara(); break;
+    case MACHINE_ROTARY_DELTA: build_rotary_delta(); break;
     case MACHINE_BELT:  build_belt(); break;
     case MACHINE_PLOTTER:    build_plotter(); break;
     case MACHINE_POLARGRAPH: build_polargraph(); break;
@@ -1561,6 +1577,109 @@ void MachineModel::build_delta() {
   }, [](renderer::Mesh& m, const MachinePose& p) { move_to(m, p.nozzle_world); }, false);
   // The probe mounts to the effector plate's rim
   const float rim = effector_r + 8;
+  add_probe([=](const glm::vec2 q) { const float l = glm::length(q); return l > rim ? q * (rim / l) : q; }, joint_y - 5, joint_y + 5);
+  add_hot_parts();
+}
+
+//
+// Rotary Delta ("delta robot"): three motors under a top plate each turn an upper arm, and a pair of
+// rods runs from each arm's elbow down to the effector
+//
+// Assembly: three legs stand midway between the arms, outside their sweep, joined by base beams around
+// a round bed and by spokes to a hub plate at the top. The hub plate is inside the arm pivots, so the arms
+// can swing up past it. Each motor hangs beside its arm under a bracket from the hub plate, with its shaft
+// on the arm pivot. The pivots are ROTARY_DELTA_HEIGHT above the effector's rod joints when the
+// nozzle is on the bed. Each upper arm turns on its motor shaft and carries a joint bar at its elbow.
+// The rods and the effector are a Delta's: ball joints at both ends, a plate with three joint bars.
+//
+void MachineModel::build_rotary_delta() {
+  using namespace delta_parts;
+  constexpr float joint_y = 14;                               // Rod joints above the nozzle tip
+  constexpr float arm_w = 16, arm_h = 12;                     // Upper arm bar: width along the shaft, and height
+  constexpr float beam_r = 14, base_y = -45;                  // Base beam radius and centerline
+  constexpr float leg_w = 30;                                 // Leg extrusion (square)
+  const RotaryDeltaGeometry g = rotary_delta;
+  const glm::vec2 center { bed_x * 0.5f, bed_y * 0.5f };      // Marlin XY
+  const glm::vec3 c3 { center.x, 0, -center.y };
+  const float pivot_y = g.height + joint_y;                   // Arm pivots (motor shafts)
+  const float hub_lo = pivot_y + nema17 * 0.5f, hub_hi = hub_lo + 10; // Hub plate, on top of the motors
+  const float hub_r = g.base_radius - 15;                     // Inside the arm pivots
+  const float leg_r = std::max(g.base_radius + g.upper_arm * 0.75f, g.printable_radius + g.effector_radius + 60);
+
+  // Arm directions as in Marlin (A front-left, B front-right, C back); each leg is 60 degrees on from an arm
+  constexpr float angles[3] = { 210, 330, 90 };
+  glm::vec3 dir[3], tangent[3], leg[3], leg_out[3];
+  for (int i = 0; i < 3; ++i) {
+    const float a = glm::radians(angles[i]), l = glm::radians(angles[i] + 60);
+    dir[i] = { std::cos(a), 0, -std::sin(a) };
+    tangent[i] = { -dir[i].z, 0, dir[i].x };
+    leg_out[i] = { std::cos(l), 0, -std::sin(l) };
+    leg[i] = c3 + leg_out[i] * leg_r;
+  }
+  const glm::vec3 up { 0, 1, 0 };
+  auto pivot = [=](const int i) { return c3 + dir[i] * g.base_radius + up * pivot_y; };
+  // The direction of an upper arm, from its stepper angle
+  auto arm_dir = [=](const int i, const MachinePose& p) {
+    const float a = glm::radians(p.arms[i]);
+    return dir[i] * std::cos(a) + up * std::sin(a);
+  };
+
+  // Frame: legs, base beams, spokes and hub plate, the motors under it, and the round bed
+  add_part([&](VertexBuffer& b) {
+    const float spoke_y = hub_lo + 5;
+    for (int i = 0; i < 3; ++i) {
+      const float lo = base_y - beam_r, hi = hub_hi;
+      add_block_facing(b, {leg[i].x, (lo + hi) * 0.5f, leg[i].z}, -leg_out[i], {leg_w, hi - lo, leg_w}, color::frame);
+      const glm::vec3 next = leg[(i + 1) % 3];
+      add_cylinder(b, {leg[i].x, base_y, leg[i].z}, {next.x, base_y, next.z}, beam_r, color::frame, 8);
+      add_cylinder(b, {leg[i].x, spoke_y, leg[i].z}, c3 + up * spoke_y, beam_r * 0.75f, color::frame, 8);
+      // The motor beside the arm, its shaft toward it, under a bracket that reaches in over the hub plate
+      const glm::vec3 motor = pivot(i) + tangent[i] * (nema17 * 0.5f + arm_w * 0.5f + 2);
+      add_motor_facing(b, motor, -tangent[i]);
+      add_block_facing(b, motor - dir[i] * 20.0f + up * (nema17 * 0.5f + 5), dir[i], {nema17, 10, nema17 + 40}, color::frame);
+      add_cylinder(b, pivot(i) + tangent[i] * (arm_w * 0.5f + 2), pivot(i) - tangent[i] * (arm_w * 0.5f + 2), 2.5f, color::rod, 12);
+    }
+    add_cylinder(b, c3 + up * hub_lo, c3 + up * hub_hi, hub_r, color::frame, 36);
+    add_cylinder(b, c3 + glm::vec3(0, -9, 0), c3 + glm::vec3(0, bed_top, 0), g.printable_radius + 10, color::bed, 48);
+  });
+
+  // Upper arms: a bar along local +X from the shaft, with the rods' joint bar at the elbow (local Z is along the shaft)
+  for (int i = 0; i < 3; ++i) {
+    add_part([&](VertexBuffer& b) {
+      add_box(b, {0, -arm_h * 0.5f, -arm_w * 0.5f}, {g.upper_arm, arm_h * 0.5f, arm_w * 0.5f}, color::printed);
+      add_cylinder(b, {0, 0, -arm_w * 0.5f - 1}, {0, 0, arm_w * 0.5f + 1}, 11, color::printed, 20);
+      add_joint_bar(b, {g.upper_arm, 0, 0}, {0, 0, 1}, color::rod);
+    }, [=](renderer::Mesh& m, const MachinePose& p) {
+      const glm::vec3 x = arm_dir(i, p);
+      m.m_position = pivot(i);
+      m.m_rotation = glm::quat_cast(glm::mat3(x, glm::cross(tangent[i], x), tangent[i]));
+    }, false);
+  }
+
+  // Rods: unit cylinders stretched from the effector joint to the elbow joint
+  for (int i = 0; i < 3; ++i) for (const float side : {-1.0f, 1.0f}) {
+    add_part([&](VertexBuffer& b) {
+      add_cylinder(b, {0, 0, 0}, {0, 1, 0}, arm_r, color::dark, 8);
+    }, [=](renderer::Mesh& m, const MachinePose& p) {
+      const glm::vec3 lower = p.nozzle_world + up * joint_y + dir[i] * g.effector_radius + tangent[i] * (arm_spacing * side);
+      const glm::vec3 upper = pivot(i) + arm_dir(i, p) * g.upper_arm + tangent[i] * (arm_spacing * side);
+      const glm::vec3 span = upper - lower;
+      const float len = glm::length(span);
+      m.m_position = lower;
+      m.m_scale = { 1, len, 1 };
+      if (len > 0) m.m_rotation = glm::quat(glm::vec3(0, 1, 0), span / len);
+    }, false);
+  }
+
+  // Effector and hotend: a plate with a joint bar at each rod pair
+  add_part([&](VertexBuffer& b) {
+    add_cylinder(b, {0, joint_y - 5, 0}, {0, joint_y + 5, 0}, g.effector_radius + 8, color::printed, 6);
+    for (int i = 0; i < 3; ++i)
+      add_joint_bar(b, glm::vec3(0, joint_y, 0) + dir[i] * g.effector_radius, tangent[i], color::printed);
+    add_cold_ends(b);
+  }, [](renderer::Mesh& m, const MachinePose& p) { move_to(m, p.nozzle_world); }, false);
+  // The probe mounts to the effector plate's rim
+  const float rim = g.effector_radius + 8;
   add_probe([=](const glm::vec2 q) { const float l = glm::length(q); return l > rim ? q * (rim / l) : q; }, joint_y - 5, joint_y + 5);
   add_hot_parts();
 }

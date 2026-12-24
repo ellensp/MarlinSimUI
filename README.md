@@ -87,7 +87,7 @@ Command-line options:
 | `--agent-port <n>` | Enable the agent interface on `127.0.0.1:<n>` (or `MARLIN_SIM_AGENT_PORT`). |
 | `--serial-port <n>` | TCP port for the raw G-code socket (default 8099, or `MARLIN_SIM_SERIAL_PORT`). |
 | `--no-audio` | Disable buzzer emulation. |
-| `--machine <type>` | Viewport printer model: `bedslinger`, `cube`, `delta`, `scara`, `belt`, `toolchanger`, `plotter`, `polargraph` or `polar`. |
+| `--machine <type>` | Viewport printer model: `bedslinger`, `cube`, `delta`, `rotarydelta`, `scara`, `belt`, `toolchanger`, `plotter`, `polargraph` or `polar`. |
 | `--belt-angle <deg>` | Belt printer gantry tilt from the belt, 1 to 89 degrees (default 45). |
 
 ### 3D printer models in the Viewport
@@ -95,10 +95,10 @@ Command-line options:
 The Viewport draws a whole printer that moves with the simulation, sized from
 your configuration (bed size, Z height, delta geometry).
 
-- **Bedslinger** (i3 style), **Cube** (head on top, bed moves in Z), **Delta**, **SCARA** (one arm over a Z bed)
+- **Bedslinger** (i3 style), **Cube** (head on top, bed moves in Z), **Delta**, **Rotary Delta** (three arms turning under a top plate), **SCARA** (one arm over a Z bed)
   **Belt Printer** (`BELTPRINTER`: a cube frame without bottom or back, tilted over two rollers and a belt)
   and **Toolchanger** (`SWITCHING_TOOLHEAD`, `MAGNETIC_SWITCHING_TOOLHEAD` or `ELECTROMAGNETIC_SWITCHING_TOOLHEAD`: a shallow Cube whose bed rides a single central pillar and threaded rod, with tools parked in rear docks).
-  DELTA builds show the Delta, SCARA builds the SCARA, BELTPRINTER builds the Belt Printer, switching-toolhead builds the Toolchanger; other builds offer the Bedslinger and the Cube.
+  DELTA builds show the Delta, ROTARY_DELTA builds the Rotary Delta, SCARA builds the SCARA, BELTPRINTER builds the Belt Printer, switching-toolhead builds the Toolchanger; other builds offer the Bedslinger and the Cube.
 - **Plotters** draw with a pen, and the ink stays on the paper in the color and line width of the pen that drew it:
   - **Plotter**: an XY gantry (Cartesian or Core) over a table.
   - **Hanging Plotter** (`POLARGRAPH`, like the Makelangelo): the pen hangs on two belts from motors at the top corners

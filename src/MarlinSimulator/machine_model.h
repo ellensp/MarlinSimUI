@@ -1,7 +1,7 @@
 #pragma once
 
 //
-// Procedural 3D printer models for the Viewport: Bedslinger, Cube (Z-bed), Delta and SCARA.
+// Procedural 3D printer models for the Viewport: Bedslinger, Cube (Z-bed), Delta, Rotary Delta and SCARA.
 // Geometry is sized from the Marlin configuration and animated from the nozzle position.
 //
 // GL coordinates: X = Marlin X, Y = Marlin Z (up), Z = -Marlin Y.
@@ -19,7 +19,7 @@
 #include "renderer/renderer.h"
 
 // Simple-geometry models size themselves from the Marlin config.
-enum MachineType : uint8_t { MACHINE_BEDSLINGER, MACHINE_CUBE, MACHINE_DELTA, MACHINE_SCARA, MACHINE_BELT, MACHINE_TOOLCHANGER, MACHINE_PLOTTER, MACHINE_POLARGRAPH, MACHINE_POLAR, MACHINE_TYPE_COUNT };
+enum MachineType : uint8_t { MACHINE_BEDSLINGER, MACHINE_CUBE, MACHINE_DELTA, MACHINE_SCARA, MACHINE_BELT, MACHINE_TOOLCHANGER, MACHINE_PLOTTER, MACHINE_POLARGRAPH, MACHINE_POLAR, MACHINE_ROTARY_DELTA, MACHINE_TYPE_COUNT };
 
 // Placement of the moving parts for one frame
 struct MachinePose {
@@ -28,6 +28,7 @@ struct MachinePose {
   glm::vec3 nozzle_world {};  // Nozzle position in world GL coordinates
   bool has_towers = false;    // Delta: 'towers' holds the simulated carriage heights
   glm::vec3 towers {};        // Delta: carriage heights (A, B, C) from the tower steppers
+  glm::vec3 arms {};          // Rotary Delta: arm angles (A, B, C) in degrees above horizontal, from the arm steppers
   glm::vec2 scara_angles {};  // SCARA: direction of the upper arm and of the forearm (degrees CCW from Marlin +X)
   glm::vec3 x2_world {};      // IDEX: origin of the X2 carriage (its X, the X1 nozzle's height and depth)
   float probe_raise = 0;      // Bed probe lift above its deployed position (BLTouch stowed)
@@ -47,6 +48,12 @@ struct MachinePose {
 // build, so runtime M665 changes (Marlin's belief) intentionally don't alter it.
 struct DeltaGeometry {
   float radius, diagonal_rod, height, printable_radius;
+};
+
+// Rotary Delta geometry, from the Marlin config (ROTARY_DELTA_BASE_RADIUS, _EFFECTOR_RADIUS, _UPPER_ARM,
+// _LOWER_ARM, _HEIGHT, PRINTABLE_RADIUS). Like the Delta's, this is the machine as built.
+struct RotaryDeltaGeometry {
+  float base_radius, effector_radius, upper_arm, lower_arm, height, printable_radius;
 };
 
 // SCARA geometry, from the Marlin config: the two arm lengths (joint to joint, and elbow to
@@ -90,9 +97,10 @@ class MachineModel {
 public:
   static const char* type_name(const MachineType type);
   static MachineType default_type();  // From the Marlin kinematics (DELTA, IS_CORE, ...)
-  static bool is_available(const MachineType type); // DELTA builds: Delta only. SCARA: SCARA only. BELTPRINTER: Belt only. any SWITCHING_TOOLHEAD option: Toolchanger only. POLARGRAPH, POLAR and plotters (plotter.h): their own only. Otherwise: Bedslinger and Cube.
+  static bool is_available(const MachineType type); // DELTA builds: Delta only. ROTARY_DELTA: Rotary Delta only. SCARA: SCARA only. BELTPRINTER: Belt only. any SWITCHING_TOOLHEAD option: Toolchanger only. POLARGRAPH, POLAR and plotters (plotter.h): their own only. Otherwise: Bedslinger and Cube.
   static DeltaGeometry default_delta();
   static ScaraGeometry default_scara();
+  static RotaryDeltaGeometry default_rotary_delta();
 
   // Belt printer (BELTPRINTER). Marlin Y moves the nozzle up a gantry tilted by belt_tilt_deg() from the belt,
   // and Marlin Z feeds the belt. Y = 0 is the tip on the belt; larger Y rises toward the exit end, so the tip is
@@ -173,6 +181,7 @@ public:
   MachineType type = MACHINE_BEDSLINGER;
   DeltaGeometry delta = default_delta();
   ScaraGeometry scara = default_scara();
+  RotaryDeltaGeometry rotary_delta = default_rotary_delta();
   bool visible = true;
 
 private:
@@ -207,6 +216,7 @@ private:
   void build_cube(const CubeLayout& layout);
   void build_delta();
   void build_scara();
+  void build_rotary_delta();
   void build_belt();
   void build_plotter();
   void build_polargraph();

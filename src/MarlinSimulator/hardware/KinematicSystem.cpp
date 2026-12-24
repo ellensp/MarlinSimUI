@@ -197,6 +197,15 @@ void KinematicSystem::serialize(agent::JsonWriter& writer) const {
     writer.end_object();
   }
 
+  if (has_arms) {
+    writer.key("arms");
+    writer.begin_object();
+    writer.member("a", arm_angles_deg.x);
+    writer.member("b", arm_angles_deg.y);
+    writer.member("c", arm_angles_deg.z);
+    writer.end_object();
+  }
+
   if (has_probe_tip) {
     writer.key("probe_tip");
     writer.begin_object();
@@ -1168,3 +1177,100 @@ void PolarKinematicSystem::ui_widget() {
 }
 
 #endif // POLAR
+
+#if ENABLED(ROTARY_DELTA)
+
+//
+// Rotary Delta: each stepper turns one arm, in degrees above horizontal. The arms stand around the bed
+// center like a Delta's towers: A at 210 degrees, B at 330, C at 90. The effector is where three spheres
+// meet, each with the radius of a rod and centered on an elbow moved inward by the effector radius.
+// See forward_kinematics in Marlin's module/rotary_delta.cpp. The simulator's bed starts at 0,0, so the
+// world position is the native one plus half the bed. The agent interface reports it in Marlin's frame.
+//
+RotaryDeltaKinematicSystem::RotaryDeltaKinematicSystem(std::function<void(kinematic_state&)> on_kinematic_update) : KinematicSystem(on_kinematic_update) {
+  collect_steppers();
+  world_from_native = { X_BED_SIZE / 2, Y_BED_SIZE / 2, 0 };
+  // Power up with each arm a different distance below its endstop, so G28 turns every arm
+  // and the arms reach their switches one after another.
+  hardware_offset.push_back(endstop_angles() - glm::vec3(30, 24, 36));
+}
+
+glm::vec3 RotaryDeltaKinematicSystem::endstop_angles() {
+  constexpr float trim[3] = ROTARY_DELTA_ANGLE_TRIM;
+  return glm::vec3(ROTARY_DELTA_HOME_ANGLE) + glm::vec3(trim[0], trim[1], trim[2]);
+}
+
+glm::vec3 RotaryDeltaKinematicSystem::arm_angles() const {
+  return hardware_offset[0] + state.effector_position[0].stepper_position;
+}
+
+glm::vec3 RotaryDeltaKinematicSystem::forward_kinematics(const glm::vec3 angles_deg) {
+  constexpr double arm_offset = double(ROTARY_DELTA_BASE_RADIUS) - double(ROTARY_DELTA_EFFECTOR_RADIUS),
+                   upper = ROTARY_DELTA_UPPER_ARM, lower = ROTARY_DELTA_LOWER_ARM;
+  constexpr double arm_direction[3] = { 210, 330, 90 };
+
+  // Elbows, moved inward by the effector radius
+  glm::dvec3 p[3];
+  for (int i = 0; i < 3; ++i) {
+    const double a = glm::radians(double(angles_deg[i])), d = glm::radians(arm_direction[i]),
+                 r = arm_offset + upper * std::cos(a);
+    p[i] = { r * std::cos(d), r * std::sin(d), double(ROTARY_DELTA_HEIGHT) + upper * std::sin(a) };
+  }
+
+  // Trilateration with three equal radii: the lower of the two points where the spheres meet
+  const glm::dvec3 p12 = p[1] - p[0], p13 = p[2] - p[0];
+  const double d = glm::length(p12);
+  const glm::dvec3 ex = p12 / d;
+  const double i = glm::dot(ex, p13);
+  const glm::dvec3 ey_long = p13 - i * ex;
+  const double j = glm::length(ey_long);
+  const glm::dvec3 ey = ey_long / j, ez = glm::cross(ex, ey);
+  const double x = d * 0.5,
+               y = ((i * i + j * j) * 0.5 - i * x) / j,
+               z = std::sqrt(std::max(0.0, lower * lower - x * x - y * y));
+  return glm::vec3(p[0] + ex * x + ey * y - ez * z);
+}
+
+void RotaryDeltaKinematicSystem::kinematic_update() {
+  const glm::vec3 joint {
+    std::static_pointer_cast<StepperDriver>(steppers[AxisIndex::X])->steps() / steps_per_unit[0] * (((INVERT_X_DIR * 2) - 1) * -1.0),
+    std::static_pointer_cast<StepperDriver>(steppers[AxisIndex::Y])->steps() / steps_per_unit[1] * (((INVERT_Y_DIR * 2) - 1) * -1.0),
+    std::static_pointer_cast<StepperDriver>(steppers[AxisIndex::Z])->steps() / steps_per_unit[2] * (((INVERT_Z_DIR * 2) - 1) * -1.0)
+  };
+
+  collect_extruders();
+
+  has_arms = true;
+  arm_angles_deg = hardware_offset[0] + joint;
+
+  const glm::vec3 nozzle = forward_kinematics(arm_angles_deg) + world_from_native;
+
+  // The effector stays level, so every hotend keeps its offset from T0
+  #ifdef SINGLENOZZLE
+    for (size_t i = 0; i < EXTRUDERS; ++i)
+      state.effector_position[i] = {joint, glm::vec4(nozzle, extruder[i]), extruder_color(i)};
+  #else
+    for (size_t i = 0; i < effector_hotends; ++i)
+      state.effector_position[i] = {joint, glm::vec4(hotend_offset_mm(i), 0.0f) + glm::vec4(nozzle, extruder[i]), extruder_color(i)};
+  #endif
+
+  state.position = state.effector_position[0].position;
+  notify_update();
+}
+
+void RotaryDeltaKinematicSystem::ui_widget() {
+  static const char* const label[3] = { "Arm A (deg)", "Arm B (deg)", "Arm C (deg)" };
+  for (int i = 0; i < 3; ++i) {
+    float value = hardware_offset[0][i] + state.effector_position[0].stepper_position[i];
+    if (ImGui::SliderFloat(label[i], &value, -90, 90)) {
+      hardware_offset[0][i] = value - state.effector_position[0].stepper_position[i];
+      kinematic_update();
+    }
+  }
+  ImGui::Text("Cartesian Position:");
+  ImGui::Text("x: %f", state.effector_position[0].position.x - world_from_native.x);
+  ImGui::Text("y: %f", state.effector_position[0].position.y - world_from_native.y);
+  ImGui::Text("z: %f", state.effector_position[0].position.z);
+}
+
+#endif // ROTARY_DELTA

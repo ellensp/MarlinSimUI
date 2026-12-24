@@ -194,6 +194,13 @@ void VirtualPrinter::build() {
     root->add_component<EndStop>("Endstop(Tower A Max)", X_MAX_PIN, !X_MAX_ENDSTOP_HIT_STATE, [kinematics](){ return kinematics->state.effector_position[0].stepper_position.x >= DELTA_HEIGHT; });
     root->add_component<EndStop>("Endstop(Tower B Max)", Y_MAX_PIN, !Y_MAX_ENDSTOP_HIT_STATE, [kinematics](){ return kinematics->state.effector_position[0].stepper_position.y >= DELTA_HEIGHT; });
     root->add_component<EndStop>("Endstop(Tower C Max)", Z_MAX_PIN, !Z_MAX_ENDSTOP_HIT_STATE, [kinematics](){ return kinematics->state.effector_position[0].stepper_position.z >= DELTA_HEIGHT; });
+  #elif ENABLED(ROTARY_DELTA)
+    // Each arm turns up to a switch at ROTARY_DELTA_HOME_ANGLE (plus its ROTARY_DELTA_ANGLE_TRIM)
+    auto kinematics = root->add_component<RotaryDeltaKinematicSystem>("Rotary Delta Kinematic System", on_kinematic_update);
+    const glm::vec3 arm_stop = RotaryDeltaKinematicSystem::endstop_angles();
+    root->add_component<EndStop>("Endstop(Arm A Max)", X_MAX_PIN, !X_MAX_ENDSTOP_HIT_STATE, [=](){ return kinematics->arm_angles().x >= arm_stop.x; });
+    root->add_component<EndStop>("Endstop(Arm B Max)", Y_MAX_PIN, !Y_MAX_ENDSTOP_HIT_STATE, [=](){ return kinematics->arm_angles().y >= arm_stop.y; });
+    root->add_component<EndStop>("Endstop(Arm C Max)", Z_MAX_PIN, !Z_MAX_ENDSTOP_HIT_STATE, [=](){ return kinematics->arm_angles().z >= arm_stop.z; });
   #elif ENABLED(SCARA)
     // Marlin homes the joints (degrees) and then sets them to SCARA_HOME_THETA / SCARA_HOME_PSI,
     // so the X (shoulder) and Y (elbow) endstops sit at those stepper angles.

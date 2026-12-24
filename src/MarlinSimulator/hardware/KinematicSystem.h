@@ -56,6 +56,9 @@ public:
   // Hanging plotter: the belt from each motor to the pen (left, right), in mm
   bool has_belts = false;
   glm::vec2 belt_mm {};
+  // The arm angles in degrees above horizontal, when the kinematics have them (Rotary Delta: arms A, B, C)
+  bool has_arms = false;
+  glm::vec3 arm_angles_deg {};
 
   // Where the bed probe's tip is, when the kinematics know (SCARA, whose probe turns with the arm)
   bool has_probe_tip = false;
@@ -185,3 +188,24 @@ public:
   static glm::vec2 home();    // ...where Marlin's home position is
   bool index_hit() const;     // The table's index mark is at its switch. It comes around on every turn.
 };
+// Rotary Delta ("delta robot"): the X, Y and Z steppers turn arms A, B and C in degrees, positive upward.
+// A pair of rods joins each arm's elbow to the effector. Same math as Marlin's module/rotary_delta.cpp,
+// with the geometry of the configuration: this is the machine as built, so M665 changes (what Marlin
+// believes) don't alter it.
+#if ENABLED(ROTARY_DELTA)
+  class RotaryDeltaKinematicSystem : public KinematicSystem {
+  public:
+    RotaryDeltaKinematicSystem(std::function<void(kinematic_state&)> on_kinematic_update);
+    virtual void ui_widget() override;
+    virtual void kinematic_update() override;
+
+    // Arm angles in degrees from the stepper positions
+    glm::vec3 arm_angles() const;
+
+    // The angle of each arm at its endstop: ROTARY_DELTA_HOME_ANGLE plus ROTARY_DELTA_ANGLE_TRIM
+    static glm::vec3 endstop_angles();
+
+    // Nozzle position (Marlin native XYZ) for the given arm angles
+    static glm::vec3 forward_kinematics(const glm::vec3 angles_deg);
+  };
+#endif

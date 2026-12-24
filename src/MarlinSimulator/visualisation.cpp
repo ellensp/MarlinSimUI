@@ -292,7 +292,7 @@ void Visualisation::create() {
   mesh_object->buffer_vector<renderer::vertex_data_t>().push_back(bed_mesh_buffer);
   bed_mesh_buffer->data().reserve((BED_NUM_VERTEXES_PER_AXIS * BED_NUM_VERTEXES_PER_AXIS * 6));
 
-  #if ANY(DELTA, POLAR)
+  #if ANY(DELTA, ROTARY_DELTA, POLAR)
 
     // A Delta bed or a polar table is round: a disc of rings and sectors, centered on the build plate
     {
@@ -376,6 +376,7 @@ void Visualisation::create() {
   if (kin == nullptr) kin = virtual_printer.get_component<KinematicSystem>("SCARA Kinematic System");
   if (kin == nullptr) kin = virtual_printer.get_component<KinematicSystem>("Polargraph Kinematic System");
   if (kin == nullptr) kin = virtual_printer.get_component<KinematicSystem>("Polar Kinematic System");
+  if (kin == nullptr) kin = virtual_printer.get_component<KinematicSystem>("Rotary Delta Kinematic System");
   if (kin == nullptr) kin = virtual_printer.get_component<KinematicSystem>("CoreXY Kinematic System");
   if (kin == nullptr) kin = virtual_printer.get_component<KinematicSystem>("CoreXZ Kinematic System");
   if (kin == nullptr) kin = virtual_printer.get_component<KinematicSystem>("CoreYZ Kinematic System");
@@ -499,6 +500,13 @@ void Visualisation::update() {
     pose.pen_height = pen.height;
     machine.set_pen_color(pen.color);
   }
+  #if ENABLED(ROTARY_DELTA)
+    if (machine.type == MACHINE_ROTARY_DELTA) {
+      // The arms point where their steppers say
+      if (auto rdelta = virtual_printer.get_component<RotaryDeltaKinematicSystem>("Rotary Delta Kinematic System"))
+        pose.arms = rdelta->arm_angles();
+    }
+  #endif
   if (show_machine) machine.update(pose);
 
   //
@@ -660,7 +668,7 @@ void Visualisation::update() {
       constexpr float inset = 10.0f;
       const glm::vec3 pos = pose.on_bed({ inset, 0.0f, -inset }),
                       scale { build_plate_dimension.x - 2 * inset, std::max(thickness, 0.01f), build_plate_dimension.y - 2 * inset };
-      m->m_visible = sheet && machine.type != MACHINE_BELT && machine.type != MACHINE_DELTA;
+      m->m_visible = sheet && machine.type != MACHINE_BELT && machine.type != MACHINE_DELTA && machine.type != MACHINE_ROTARY_DELTA;
       if (m->m_position != pos || m->m_scale != scale || m->m_rotation != pose.bed_turn) {
         m->m_position = pos;
         m->m_scale = scale;
