@@ -23,6 +23,7 @@
 #include "hardware/Heater.h"
 #include "hardware/Cutter.h"
 #include "thermal_fault_blink.h"
+#include "plotter.h"
 #if ENABLED(BLTOUCH)
   #include "hardware/print_bed.h"
   #include "hardware/bed_probe.h"
@@ -112,8 +113,7 @@ static void add_unit_box(renderer::Buffer<renderer::vertex_data_t>& b, const glm
 }
 
 // A unit cylinder (radius 0.5, Y 0..1) with smooth side normals and flat caps
-static void add_unit_cylinder(renderer::Buffer<renderer::vertex_data_t>& b, const glm::vec4 color) {
-  constexpr int sides = 24;
+static void add_unit_cylinder(renderer::Buffer<renderer::vertex_data_t>& b, const glm::vec4 color, const int sides=24) {
   for (int i = 0; i < sides; ++i) {
     const float a0 = glm::two_pi<float>() * i / sides, a1 = glm::two_pi<float>() * (i + 1) / sides;
     const glm::vec3 n0 { std::cos(a0), 0, std::sin(a0) }, n1 { std::cos(a1), 0, std::sin(a1) };
@@ -157,6 +157,8 @@ void Visualisation::create() {
     "data/shaders/lit.vs",
     "data/shaders/lit.fs"
   );
+  if (Pen::present())
+    ink_program = renderer::ShaderProgram::create("data/shaders/ink.vs", "data/shaders/ink.fs", "data/shaders/ink.gs");
 
   //
   // Framebuffer – MSAA first, fallback to texture
@@ -252,6 +254,22 @@ void Visualisation::create() {
   }
 
   //
+  // Plotter: the paper (a unit box or disc sized every frame) and the ink
+  //
+  if (Pen::present()) {
+    auto sheet = renderer::Buffer<renderer::vertex_data_t>::create();
+    const glm::vec4 white { 0.98f, 0.98f, 0.96f, 1.0f };
+    if (machine.type == MACHINE_POLAR) add_unit_cylinder(*sheet, white, 120);
+    else add_unit_box(*sheet, white, white);
+    m_paper_mesh = make_lit_mesh(lit_program, sheet, &no_tint, &paper_glow, &no_dim);
+
+    m_ink_mesh = renderer::create_mesh();
+    auto ink = renderer::get_mesh_by_id(m_ink_mesh);
+    ink->set_shader_program(ink_program);
+    ink->m_shader_instance->set_uniform("u_min_width", &ink_min_width);
+  }
+
+  //
   // Heaters for the temperature tint
   //
   #if HOTENDS
@@ -274,9 +292,9 @@ void Visualisation::create() {
   mesh_object->buffer_vector<renderer::vertex_data_t>().push_back(bed_mesh_buffer);
   bed_mesh_buffer->data().reserve((BED_NUM_VERTEXES_PER_AXIS * BED_NUM_VERTEXES_PER_AXIS * 6));
 
-  #if ENABLED(DELTA)
+  #if ANY(DELTA, POLAR)
 
-    // A Delta bed is round: a disc of rings and sectors, centered on the build plate
+    // A Delta bed or a polar table is round: a disc of rings and sectors, centered on the build plate
     {
       constexpr int rings = 50, sectors = 120;
       const GLfloat cx = build_plate_dimension.x * 0.5f, cz = -build_plate_dimension.y * 0.5f,
@@ -334,7 +352,7 @@ void Visualisation::create() {
     }
   }
 
-  #endif // !DELTA
+  #endif // !DELTA && !POLAR
 
   //
   // Optional: Load external 3‑D geometry
@@ -356,12 +374,15 @@ void Visualisation::create() {
   auto kin = virtual_printer.get_component<KinematicSystem>("Cartesian Kinematic System");
   if (kin == nullptr) kin = virtual_printer.get_component<KinematicSystem>("Delta Kinematic System");
   if (kin == nullptr) kin = virtual_printer.get_component<KinematicSystem>("SCARA Kinematic System");
+  if (kin == nullptr) kin = virtual_printer.get_component<KinematicSystem>("Polargraph Kinematic System");
+  if (kin == nullptr) kin = virtual_printer.get_component<KinematicSystem>("Polar Kinematic System");
   if (kin == nullptr) kin = virtual_printer.get_component<KinematicSystem>("CoreXY Kinematic System");
   if (kin == nullptr) kin = virtual_printer.get_component<KinematicSystem>("CoreXZ Kinematic System");
   if (kin == nullptr) kin = virtual_printer.get_component<KinematicSystem>("CoreYZ Kinematic System");
   if (kin == nullptr) kin = virtual_printer.get_component<KinematicSystem>("CoreYX Kinematic System");
   if (kin == nullptr) kin = virtual_printer.get_component<KinematicSystem>("CoreZX Kinematic System");
   if (kin == nullptr) kin = virtual_printer.get_component<KinematicSystem>("CoreZY Kinematic System");
+  kinematics = kin;
   if (kin != nullptr && kin->state.effector_position.size() == extrusion.size()) {
     size_t i = 0;
     for (auto state : kin->state.effector_position) {
@@ -385,6 +406,8 @@ void Visualisation::create() {
     renderer::render_mesh(mesh);
   }
   machine.queue_render();
+  if (m_paper_mesh) renderer::render_mesh(m_paper_mesh);
+  if (m_ink_mesh) renderer::render_mesh(m_ink_mesh);
   //
   // Render any externally loaded geometry
   //
@@ -422,11 +445,26 @@ void Visualisation::update() {
   const glm::vec3 nozzle { effector_pos.x, -effector_pos.z, effector_pos.y }; // Back to Marlin XYZ
   // IDEX: the X2 carriage's nozzle X, from the first tool it carries
   const float x2 = MachineModel::carriage_count() > 1 && extrusion.size() > 1 ? extrusion[1].position.x : 0.0f;
-  MachinePose pose = machine.pose(nozzle, x2);
+  #if ENABLED(POLAR)
+    const float table_deg = kinematics ? kinematics->joint_angles_deg.y : 0.0f;
+  #else
+    constexpr float table_deg = 0;
+  #endif
+  MachinePose pose = machine.pose(nozzle, x2, table_deg);
   if (!show_machine) {
+    // The bed keeps still and only the nozzle moves. A hanging plotter's paper is still on the wall.
     pose.bed_offset = {};
-    pose.nozzle_world = glm::vec3(effector_pos);
+    if (machine.type != MACHINE_POLARGRAPH) pose.bed_turn = { 1, 0, 0, 0 };
+    pose.nozzle_world = pose.on_bed(glm::vec3(effector_pos));
   }
+  // The bed, and everything lying on it
+  auto on_bed = [&pose](renderer::Mesh& m, const glm::vec3 at = {}) {
+    const glm::vec3 position = pose.on_bed(at);
+    if (m.m_position == position && m.m_rotation == pose.bed_turn) return;
+    m.m_position = position;
+    m.m_rotation = pose.bed_turn;
+    m.m_transform_dirty = true;
+  };
   #if ENABLED(BLTOUCH)
     // A stowed BLTouch pulls its pin up, so the probe rides higher until the servo deploys it
     if (auto bltouch = virtual_printer.get_component<BLTouchProbe>("BLTouch"); bltouch && !bltouch->deployed())
@@ -448,6 +486,19 @@ void Visualisation::update() {
       }
     }
   #endif
+  #if ENABLED(POLARGRAPH)
+    if (auto hanging = std::static_pointer_cast<PolargraphKinematicSystem>(kinematics)) {
+      const glm::vec2 left = hanging->motors + glm::vec2(hanging->world_from_native);
+      pose.motors[0] = left;
+      pose.motors[1] = left + glm::vec2(hanging->span, 0);
+      pose.weight_drop = { hanging->weight_drop(0), hanging->weight_drop(1) };
+    }
+  #endif
+  if (Pen::present()) {
+    const Pen::Look pen = Pen::look();
+    pose.pen_height = pen.height;
+    machine.set_pen_color(pen.color);
+  }
   if (show_machine) machine.update(pose);
 
   //
@@ -511,20 +562,14 @@ void Visualisation::update() {
     bed_markings_dirty = true;
   }
   update_heat_tint(print_bed->gradient_enabled);
-  if (bed_mesh->m_position != pose.bed_offset) {
-    bed_mesh->m_position = pose.bed_offset;
-    bed_mesh->m_transform_dirty = true;
-  }
-  bed_mesh->m_visible = machine.type != MACHINE_BELT;   // The belt is its own surface
+  on_bed(*bed_mesh);
+  bed_mesh->m_visible = machine.type != MACHINE_BELT && !Pen::present();   // The belt is its own surface, and so is a plotter's table
 
   // Bed markings follow the bed surface and Marlin's probe, mesh and homing settings
   if (bed_markings.visible) {
     bed_markings.update([&](const glm::vec2 p) { return print_bed->calculate_z(p); }, bed_markings_dirty);
     bed_markings_dirty = false;
-    if (auto m = renderer::get_mesh_by_id(bed_markings.mesh); m && m->m_position != pose.bed_offset) {
-      m->m_position = pose.bed_offset;
-      m->m_transform_dirty = true;
-    }
+    if (auto m = renderer::get_mesh_by_id(bed_markings.mesh)) on_bed(*m);
   }
 
   if (auto m = renderer::get_mesh_by_id(bed_markings.mesh))
@@ -537,7 +582,7 @@ void Visualisation::update() {
   size_t mesh_id = 0;
   bool draw_list_update = false;
   for (auto& ext : extrusion ) {
-    auto pos = glm::vec3(ext.position.x, ext.position.y, ext.position.z) + pose.bed_offset;
+    auto pos = pose.on_bed(glm::vec3(ext.position));
     auto mesh_object = renderer::get_mesh_by_id(m_extruder_mesh[mesh_id]);
     if (mesh_object->m_position != pos) {
       mesh_object->m_position = pos;
@@ -570,10 +615,7 @@ void Visualisation::update() {
     if (extrusion_mesh_object != nullptr) {
       extrusion_mesh_object->m_visible = ext.is_visible;
       // The print rides on the bed
-      if (extrusion_mesh_object->m_position != pose.bed_offset) {
-        extrusion_mesh_object->m_position = pose.bed_offset;
-        extrusion_mesh_object->m_transform_dirty = true;
-      }
+      on_bed(*extrusion_mesh_object);
     }
 
     mesh_id ++;
@@ -607,10 +649,7 @@ void Visualisation::update() {
       }
       if (auto m = renderer::get_mesh_by_id(trail.mesh)) {
         m->m_visible = cut_trail.is_visible;
-        if (m->m_position != pose.bed_offset) {
-          m->m_position = pose.bed_offset;
-          m->m_transform_dirty = true;
-        }
+        on_bed(*m);
       }
     };
     ride(cut_trail, &mark_width, &mark_thickness);
@@ -619,12 +658,13 @@ void Visualisation::update() {
     // The sheet: inset 10mm from the bed edges
     if (auto m = renderer::get_mesh_by_id(m_sheet_mesh)) {
       constexpr float inset = 10.0f;
-      const glm::vec3 pos = glm::vec3(inset, 0.0f, -inset) + pose.bed_offset,
+      const glm::vec3 pos = pose.on_bed({ inset, 0.0f, -inset }),
                       scale { build_plate_dimension.x - 2 * inset, std::max(thickness, 0.01f), build_plate_dimension.y - 2 * inset };
       m->m_visible = sheet && machine.type != MACHINE_BELT && machine.type != MACHINE_DELTA;
-      if (m->m_position != pos || m->m_scale != scale) {
+      if (m->m_position != pos || m->m_scale != scale || m->m_rotation != pose.bed_turn) {
         m->m_position = pos;
         m->m_scale = scale;
+        m->m_rotation = pose.bed_turn;
         m->m_transform_dirty = true;
       }
     }
@@ -671,6 +711,8 @@ void Visualisation::update() {
     }
   }
 
+  if (Pen::present()) update_pen(pose);
+
   if (render_list_dirty) {
     draw_list_update = true;
     render_list_dirty = false;
@@ -686,6 +728,8 @@ void Visualisation::update() {
     for (auto& ext : extrusion) {
       renderer::render_mesh(ext.mesh);
     }
+    if (m_paper_mesh) renderer::render_mesh(m_paper_mesh);
+    if (m_ink_mesh) renderer::render_mesh(m_ink_mesh);
     if (m_sheet_mesh) renderer::render_mesh(m_sheet_mesh);
     if (cut_trail.mesh) renderer::render_mesh(cut_trail.mesh);
     if (through_trail.mesh) renderer::render_mesh(through_trail.mesh);
@@ -696,6 +740,75 @@ void Visualisation::update() {
   }
 
   renderer::render(camera.proj * camera.view);
+}
+
+//
+// The paper, and the ink on it, from the strokes the pen component has recorded
+//
+void Visualisation::update_pen(const MachinePose& pose) {
+  const Pen::Look pen = Pen::look();
+  const glm::vec2 shift = kinematics ? glm::vec2(kinematics->world_from_native) : glm::vec2();   // Marlin XY to the bed's
+
+  if (auto m = renderer::get_mesh_by_id(m_paper_mesh)) {
+    const bool disc = machine.type == MACHINE_POLAR;
+    const float across = std::min(pen.paper_size.x, pen.paper_size.y);
+    const glm::vec2 corner = pen.paper_center + shift + (disc ? glm::vec2() : pen.paper_size * -0.5f);
+    const glm::vec3 pos = pose.on_bed({ corner.x, -1.0f, -corner.y }),
+                    scale = disc ? glm::vec3(across, 1.0f, across) : glm::vec3(pen.paper_size.x, 1.0f, pen.paper_size.y);
+    m->m_visible = pen.paper;
+    if (m->m_position != pos || m->m_scale != scale || m->m_rotation != pose.bed_turn) {
+      m->m_position = pos;
+      m->m_scale = scale;
+      m->m_rotation = pose.bed_turn;
+      m->m_transform_dirty = true;
+    }
+  }
+
+  auto m = renderer::get_mesh_by_id(m_ink_mesh);
+  if (!m) return;
+  using InkBuffer = renderer::Buffer<renderer::vertex_data_t>;
+  auto& buffers = m->buffer_vector<renderer::vertex_data_t>();
+  auto add_buffer = [&buffers] {
+    auto b = InkBuffer::create();
+    b->m_geometry_type = renderer::GeometryPrimitive::LINES;
+    buffers.push_back(b);
+  };
+
+  std::vector<Pen::Segment> done, open;
+  if (Pen::ink(ink_cursor, done, open)) buffers.clear();
+  while (buffers.size() < 2) add_buffer();
+
+  // Just off the paper, clear of depth fighting from across the room. Each pen has a height, so a crossing has one color on top.
+  auto draw = [&](InkBuffer& b, const Pen::Segment& s) {
+    const float y = 0.4f + 0.08f * s.pen;
+    const glm::vec2 from = s.a + shift, to = s.b + shift;
+    b.add_vertex({ { from.x, y, -from.y }, { s.width, 0, 0 }, { s.color, 1 } });
+    b.add_vertex({ { to.x, y, -to.y }, { s.width, 0, 0 }, { s.color, 1 } });
+  };
+  constexpr size_t chunk = 16384;   // Vertices per buffer: the last one is uploaded again whenever it grows
+  for (auto const& s : done) {
+    if (buffers.back()->size() >= chunk) add_buffer();
+    draw(*buffers.back(), s);
+  }
+  if (!open.empty() || buffers.front()->size()) {
+    buffers.front()->data().clear();
+    for (auto const& s : open) draw(*buffers.front(), s);
+  }
+
+  // At least a pixel wide at the middle of the paper, allowing for the angle it's seen at
+  const glm::vec2 mid = pen.paper_center + shift;
+  const glm::vec3 away = camera.position - pose.on_bed({ mid.x, 0, -mid.y });
+  const float distance = std::max(1.0f, glm::length(away)),
+              facing = glm::clamp(glm::abs(glm::dot(away / distance, pose.bed_turn * glm::vec3(0, 1, 0))), 0.25f, 1.0f);
+  ink_min_width = 1.2f * 2.0f * distance * std::tan(camera.fov * 0.5f) / std::max(100.0f, viewport_height) / facing;
+
+  m->m_visible = ink_visible;
+  const glm::vec3 at = pose.on_bed({});
+  if (m->m_position != at || m->m_rotation != pose.bed_turn) {
+    m->m_position = at;
+    m->m_rotation = pose.bed_turn;
+    m->m_transform_dirty = true;
+  }
 }
 
 //
@@ -971,6 +1084,7 @@ void Visualisation::ui_viewport_menu_callback(UiWindow*) {
         }
         cut_trail.is_visible = false;
         through_trail.is_visible = false;
+        ink_visible = false;
       }
       if (ImGui::MenuItem("Show All")) {
         for (auto& ext : extrusion) {
@@ -978,6 +1092,7 @@ void Visualisation::ui_viewport_menu_callback(UiWindow*) {
         }
         cut_trail.is_visible = true;
         through_trail.is_visible = true;
+        ink_visible = true;
       }
       if (ImGui::MenuItem("Clear Bed")) {
         for (auto& ext : extrusion) {
@@ -985,6 +1100,7 @@ void Visualisation::ui_viewport_menu_callback(UiWindow*) {
         }
         cut_trail.should_clear = true;
         through_trail.should_clear = true;
+        Pen::clear();
       }
       if (ImGui::BeginMenu("Visible")) {
         size_t count = 0;
@@ -1001,6 +1117,7 @@ void Visualisation::ui_viewport_menu_callback(UiWindow*) {
           bool vis = cut_trail.is_visible;
           if (ImGui::Checkbox(Cutter::is_laser() ? "Laser Burns" : "Spindle Cuts", &vis)) cut_trail.is_visible = through_trail.is_visible = vis;
         }
+        if (Pen::present()) ImGui::Checkbox("Ink", &ink_visible);
         ImGui::EndMenu();
       }
       ImGui::EndMenu();
@@ -1061,7 +1178,10 @@ void Visualisation::apply_view_request() {
     if (r.has_yaw) turntable.yaw = r.yaw;
     if (r.has_pitch) turntable.pitch = r.pitch;
     if (r.has_distance) turntable.distance = r.distance;
-    if (r.has_target) turntable.target = { r.target[0], r.target[2], -r.target[1] }; // Marlin -> GL
+    if (r.has_target) {   // Marlin -> GL. A hanging plotter's Y is up the wall.
+      const glm::vec3 t { r.target[0], r.target[1], r.target[2] };
+      turntable.target = machine.type == MACHINE_POLARGRAPH ? t : glm::vec3(t.x, t.z, -t.y);
+    }
     if (r.has_follow) follow_nozzle = r.follow;
     if (r.has_markings) { bed_markings.set_visible(r.markings); bed_markings_dirty = true; }
     if (r.has_volume) reach_volume.set_visible(r.volume);
@@ -1071,7 +1191,10 @@ void Visualisation::apply_view_request() {
   auto& s = view_control::state;
   s.turntable = camera_mode == CAMERA_TURNTABLE;
   s.yaw = turntable.yaw; s.pitch = turntable.pitch; s.distance = turntable.distance;
-  s.target[0] = turntable.target.x; s.target[1] = -turntable.target.z; s.target[2] = turntable.target.y;
+  const bool wall = machine.type == MACHINE_POLARGRAPH;
+  s.target[0] = turntable.target.x;
+  s.target[1] = wall ? turntable.target.y : -turntable.target.z;
+  s.target[2] = wall ? turntable.target.z : turntable.target.y;
   s.follow = follow_nozzle;
   s.machine = MachineModel::type_name(machine.type);
   s.tool_held = machine.type == MACHINE_TOOLCHANGER ? machine.tool_held.load() : -2;
@@ -1119,6 +1242,7 @@ TurntableView Visualisation::turntable_home() const {
   // Distance at which the bounding sphere fits the vertical field of view
   const float radius = glm::length(size) * 0.5f;
   v.distance = radius / sin(camera.fov * 0.5f) * 0.9f;
+  if (machine.type == MACHINE_POLARGRAPH) { v.yaw = 20.0f; v.pitch = 5.0f; }   // It faces the viewer
   return v;
 }
 
@@ -1309,6 +1433,7 @@ void Visualisation::ui_viewport_callback(UiWindow* window) {
     viewport.viewport_size.x = viewport.viewport_size.x > 0 ? viewport.viewport_size.x : 0;
     viewport.viewport_size.y = viewport.viewport_size.y > 0 ? viewport.viewport_size.y : 0;
     framebuffer->update(viewport.viewport_size.x, viewport.viewport_size.y);
+    viewport_height = viewport.viewport_size.y;
     viewport.texture_id = framebuffer->texture_id();
     camera.update_aspect_ratio(viewport.viewport_size.x / viewport.viewport_size.y);
   }

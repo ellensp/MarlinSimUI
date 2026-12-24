@@ -23,11 +23,16 @@
 #include "hardware/BLTouch.h"
 #include "hardware/Buzzer.h"
 #include "hardware/Cutter.h"
+#include "hardware/Pen.h"
 
 #include "virtual_printer.h"
 #include "agent/json.h"
 
 #include <src/inc/MarlinConfig.h>
+#include "plotter.h"
+#if EXTRUDERS > 1
+  #include <src/module/motion.h> // motion.extruder: the active tool
+#endif
 
 #if HAS_CUTTER
   #include <src/feature/spindle_laser_types.h>  // SPEED_POWER_MIN / MAX defaults
@@ -213,6 +218,42 @@ void VirtualPrinter::build() {
       root->add_component<EndStop>("Endstop(Z Min)", Z_MIN_PIN, !Z_MIN_ENDSTOP_HIT_STATE, [kinematics](){ return kinematics->state.effector_position[0].position.z <= Z_MIN_POS; });
     #else
       root->add_component<EndStop>("Endstop(Z Max)", Z_MAX_PIN, !Z_MAX_ENDSTOP_HIT_STATE, [kinematics](){ return kinematics->state.effector_position[0].position.z >= Z_MAX_POS; });
+    #endif
+  #elif ENABLED(POLARGRAPH)
+    // The X and Y steppers let out the left and right belts, and the switches trip on their lengths
+    auto kinematics = root->add_component<PolargraphKinematicSystem>("Polargraph Kinematic System", on_kinematic_update);
+    #if X_HOME_DIR < 0
+      root->add_component<EndStop>("Endstop(Left Belt Min)", X_MIN_PIN, !X_MIN_ENDSTOP_HIT_STATE, [kinematics](){ return kinematics->switch_hit(0); });
+    #else
+      root->add_component<EndStop>("Endstop(Left Belt Max)", X_MAX_PIN, !X_MAX_ENDSTOP_HIT_STATE, [kinematics](){ return kinematics->switch_hit(0); });
+    #endif
+    #if Y_HOME_DIR < 0
+      root->add_component<EndStop>("Endstop(Right Belt Min)", Y_MIN_PIN, !Y_MIN_ENDSTOP_HIT_STATE, [kinematics](){ return kinematics->switch_hit(1); });
+    #else
+      root->add_component<EndStop>("Endstop(Right Belt Max)", Y_MAX_PIN, !Y_MAX_ENDSTOP_HIT_STATE, [kinematics](){ return kinematics->switch_hit(1); });
+    #endif
+    #if HAS_Z_AXIS && Z_HOME_DIR < 0
+      root->add_component<EndStop>("Endstop(Z Min)", Z_MIN_PIN, !Z_MIN_ENDSTOP_HIT_STATE, [kinematics](){ return kinematics->state.position.z <= Z_MIN_POS; });
+    #elif HAS_Z_AXIS
+      root->add_component<EndStop>("Endstop(Z Max)", Z_MAX_PIN, !Z_MAX_ENDSTOP_HIT_STATE, [kinematics](){ return kinematics->state.position.z >= Z_MAX_POS; });
+    #endif
+  #elif ENABLED(POLAR)
+    // The Y endstop is an index mark on the table, which comes around on every turn
+    auto kinematics = root->add_component<PolarKinematicSystem>("Polar Kinematic System", on_kinematic_update);
+    #if X_HOME_DIR < 0
+      root->add_component<EndStop>("Endstop(Radius Min)", X_MIN_PIN, !X_MIN_ENDSTOP_HIT_STATE, [kinematics](){ return kinematics->joints().x <= PolarKinematicSystem::home().x; });
+    #else
+      root->add_component<EndStop>("Endstop(Radius Max)", X_MAX_PIN, !X_MAX_ENDSTOP_HIT_STATE, [kinematics](){ return kinematics->joints().x >= PolarKinematicSystem::home().x; });
+    #endif
+    #if Y_HOME_DIR < 0
+      root->add_component<EndStop>("Endstop(Table)", Y_MIN_PIN, !Y_MIN_ENDSTOP_HIT_STATE, [kinematics](){ return kinematics->index_hit(); });
+    #else
+      root->add_component<EndStop>("Endstop(Table)", Y_MAX_PIN, !Y_MAX_ENDSTOP_HIT_STATE, [kinematics](){ return kinematics->index_hit(); });
+    #endif
+    #if Z_HOME_DIR < 0
+      root->add_component<EndStop>("Endstop(Z Min)", Z_MIN_PIN, !Z_MIN_ENDSTOP_HIT_STATE, [kinematics](){ return kinematics->state.position.z <= Z_MIN_POS; });
+    #else
+      root->add_component<EndStop>("Endstop(Z Max)", Z_MAX_PIN, !Z_MAX_ENDSTOP_HIT_STATE, [kinematics](){ return kinematics->state.position.z >= Z_MAX_POS; });
     #endif
   #elif ENABLED(COREXY)
     auto kinematics = root->add_component<CoreXYKinematicSystem>("CoreXY Kinematic System", on_kinematic_update);
@@ -544,6 +585,38 @@ void VirtualPrinter::build() {
       #else
         root->add_component<Cutter>("Spindle", Cutter::SPINDLE, cutter_pins, cutter_aux, float(SPEED_POWER_MAX), cutter_floor, " RPM", power_unit);
       #endif
+    }
+  #endif
+
+  #if SIM_PEN
+    {
+      // A plotter's pen: on the first servo that isn't a probe's, else on SOL0, else moved by Z
+      #if defined(Z_PROBE_SERVO_NR) && Z_PROBE_SERVO_NR == 0
+        #define PEN_SERVO 1
+      #else
+        #define PEN_SERVO 0
+      #endif
+      #if NUM_SERVOS > PEN_SERVO
+        constexpr Pen::Lift pen_lift = Pen::SERVO;
+        const pin_type pen_pin = servo_pin_lookup[PEN_SERVO];
+      #elif ENABLED(MANUAL_SOLENOID_CONTROL) && PIN_EXISTS(SOL0)
+        constexpr Pen::Lift pen_lift = Pen::SOLENOID;
+        const pin_type pen_pin = SOL0_PIN;
+      #else
+        constexpr Pen::Lift pen_lift = Pen::Z_AXIS;
+        const pin_type pen_pin = 0;
+      #endif
+      #if EXTRUDERS > 1
+        const size_t pens = EXTRUDERS;
+        const std::function<int()> pen_tool = [](){ return int(motion.extruder); };
+      #else
+        const size_t pens = Pen::max_pens;            // One holder, and the user has a box of pens
+        const std::function<int()> pen_tool = nullptr;
+      #endif
+      // The paper leaves a margin around the edges. A hanging pen can't reach up near the motors.
+      constexpr float paper_part = TERN(POLARGRAPH, 0.7f, 0.9f);
+      root->add_component<Pen>("Pen", pen_lift, pen_pin, pens, pen_tool,
+        glm::vec2{ X_CENTER, Y_CENTER }, glm::vec2{ X_BED_SIZE, Y_BED_SIZE } * paper_part);
     }
   #endif
 

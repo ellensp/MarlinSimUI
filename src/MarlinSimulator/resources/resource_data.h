@@ -177,6 +177,64 @@ static const char * data_shader_extrusion_fs = R"SHADERSTR(
       }
   })SHADERSTR";
 
+// Pen lines: flat on the bed plane (model space XZ), one GL line per straight piece, drawn as a strip with round ends,
+// so pieces join smoothly at any angle and a zero-length piece is a dot. The line width is in the normal's x.
+static const char * data_shader_ink_vs = R"SHADERSTR(
+  #version 330 core
+  layout(location = 0) in vec3 i_position;
+  layout(location = 1) in vec3 i_normal;
+  layout(location = 2) in vec4 i_color;
+  out vec4 g_color;
+  out float g_width;
+  void main() {
+      g_color = i_color;
+      g_width = i_normal.x;
+      gl_Position = vec4(i_position, 1.0);
+  })SHADERSTR";
+
+static const char * data_shader_ink_gs = R"SHADERSTR(
+  #version 330 core
+  layout (lines) in;
+  layout (triangle_strip, max_vertices = 4) out;
+  in vec4 g_color[];
+  in float g_width[];
+  flat out vec4 v_color;
+  flat out float v_length;
+  flat out float v_radius;
+  out vec2 v_along;           // Along the line from its start, and across it
+  uniform mat4 u_mvp;
+  uniform float u_min_width;  // About a pixel from here, so fine lines don't break up at a distance
+  void corner(vec3 p, vec2 along) {
+    v_color = g_color[1]; v_length = distance(gl_in[0].gl_Position.xz, gl_in[1].gl_Position.xz);
+    v_radius = max(g_width[1], u_min_width) * 0.5;
+    v_along = along;
+    gl_Position = u_mvp * vec4(p, 1.0);
+    EmitVertex();
+  }
+  void main() {
+    vec3 a = gl_in[0].gl_Position.xyz, b = gl_in[1].gl_Position.xyz;
+    float len = distance(a.xz, b.xz), r = max(g_width[1], u_min_width) * 0.5;
+    vec2 d = len > 0.0001 ? (b.xz - a.xz) / len : vec2(1.0, 0.0);
+    vec3 t = vec3(d.x, 0.0, d.y) * r, n = vec3(-d.y, 0.0, d.x) * r;
+    corner(a - t - n, vec2(-r, -r));
+    corner(a - t + n, vec2(-r, r));
+    corner(b + t - n, vec2(len + r, -r));
+    corner(b + t + n, vec2(len + r, r));
+    EndPrimitive();
+  })SHADERSTR";
+
+static const char * data_shader_ink_fs = R"SHADERSTR(
+  #version 330 core
+  flat in vec4 v_color;
+  flat in float v_length;
+  flat in float v_radius;
+  in vec2 v_along;
+  out vec4 o_color;
+  void main() {
+      if (distance(v_along, vec2(clamp(v_along.x, 0.0, v_length), 0.0)) > v_radius) discard;
+      o_color = v_color;
+  })SHADERSTR";
+
 static const char * data_shader_default_vs = R"SHADERSTR(
   #version 330 core
   layout(location = 0) in vec3 i_position;

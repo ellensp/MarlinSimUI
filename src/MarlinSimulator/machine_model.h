@@ -19,7 +19,7 @@
 #include "renderer/renderer.h"
 
 // Simple-geometry models size themselves from the Marlin config.
-enum MachineType : uint8_t { MACHINE_BEDSLINGER, MACHINE_CUBE, MACHINE_DELTA, MACHINE_SCARA, MACHINE_BELT, MACHINE_TOOLCHANGER, MACHINE_TYPE_COUNT };
+enum MachineType : uint8_t { MACHINE_BEDSLINGER, MACHINE_CUBE, MACHINE_DELTA, MACHINE_SCARA, MACHINE_BELT, MACHINE_TOOLCHANGER, MACHINE_PLOTTER, MACHINE_POLARGRAPH, MACHINE_POLAR, MACHINE_TYPE_COUNT };
 
 // Placement of the moving parts for one frame
 struct MachinePose {
@@ -32,6 +32,14 @@ struct MachinePose {
   glm::vec3 x2_world {};      // IDEX: origin of the X2 carriage (its X, the X1 nozzle's height and depth)
   float probe_raise = 0;      // Bed probe lift above its deployed position (BLTouch stowed)
   glm::quat head_turn { 1, 0, 0, 0 }; // Belt printer: the tilt of the frame, applied to parts that turn with the toolhead
+  glm::quat bed_turn { 1, 0, 0, 0 };  // How the bed and everything on it are turned (before bed_offset): a hanging plotter's paper
+                                      // stands against the wall, and a polar machine's table turns
+  float pen_height = 0;       // Plotters: pen tip above the paper (mm)
+  glm::vec2 motors[2] {};     // Hanging plotter: the left and right motors on the wall (world XY)
+  glm::vec2 weight_drop {};   // Hanging plotter: how far each counterweight hangs below its motor (mm)
+
+  // A point on the flat bed (GL: X, height, -Y) in the world
+  glm::vec3 on_bed(const glm::vec3 p) const { return bed_turn * p + bed_offset; }
 };
 
 // Delta geometry, from the Marlin config (DELTA_RADIUS, DELTA_DIAGONAL_ROD,
@@ -82,7 +90,7 @@ class MachineModel {
 public:
   static const char* type_name(const MachineType type);
   static MachineType default_type();  // From the Marlin kinematics (DELTA, IS_CORE, ...)
-  static bool is_available(const MachineType type); // DELTA builds: Delta only. SCARA: SCARA only. BELTPRINTER: Belt only. any SWITCHING_TOOLHEAD option: Toolchanger only. Otherwise: Bedslinger and Cube.
+  static bool is_available(const MachineType type); // DELTA builds: Delta only. SCARA: SCARA only. BELTPRINTER: Belt only. any SWITCHING_TOOLHEAD option: Toolchanger only. POLARGRAPH, POLAR and plotters (plotter.h): their own only. Otherwise: Bedslinger and Cube.
   static DeltaGeometry default_delta();
   static ScaraGeometry default_scara();
 
@@ -117,7 +125,8 @@ public:
   void build(const MachineType type, std::shared_ptr<renderer::ShaderProgram> program);
   void destroy();
 
-  MachinePose pose(const glm::vec3 nozzle, const float x2 = 0) const;  // Nozzle in Marlin coordinates; IDEX: X2 nozzle X
+  // Nozzle in Marlin coordinates; IDEX: X2 nozzle X; Polar: how far the table has turned (degrees)
+  MachinePose pose(const glm::vec3 nozzle, const float x2 = 0, const float table_deg = 0) const;
   void update(const MachinePose& pose);
   void queue_render() const;                        // Add all parts to the render list
   void set_visible(const bool visible);
@@ -155,6 +164,7 @@ public:
   // Per-frame look of hotend h's heater block and nozzle, applied by the lit shader:
   // tint.rgb blended in by tint.a, plus a 'glow' brightness for the active hotend.
   // dim: 1 normal, 0.5 half as bright (the dark phase of a thermal fault blink)
+  void set_pen_color(const glm::vec3 color) { pen_tint = glm::vec4(color, 1.0f); }
   void set_hotend_look(const int h, const glm::vec4 tint, const float glow, const float dim=1);
 
   // World-space bounds of the machine at rest, for camera framing
@@ -198,6 +208,10 @@ private:
   void build_delta();
   void build_scara();
   void build_belt();
+  void build_plotter();
+  void build_polargraph();
+  void build_polar();
+  void add_pen_head(const float grip, const bool plate);   // Pen, holder and lift, 'grip' above the paper. plate: mounted on a carriage plate behind it
 
   std::vector<Part> parts;
   std::shared_ptr<renderer::ShaderProgram> program;
@@ -213,6 +227,7 @@ private:
   glm::vec3 probe_layout {};                // live_probe_offset() when the parts were built
   glm::vec3 laser_layout {};                // live_laser_offset() when the parts were built
   renderer::mesh_id_t laser_part = 0;       // The laser accessory body
+  glm::vec4 pen_tint {};                    // The pen's ink color
   std::vector<renderer::mesh_id_t> hot_parts;  // Heater blocks + nozzles
   int tool_pending = -1;                    // Toolchanger (magnetic): the tool whose pickup slide is under way: not yet on the carriage
   bool tool_seated = false;                 // Toolchanger: the carriage is mated with the dock of the tool it holds

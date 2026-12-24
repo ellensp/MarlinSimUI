@@ -42,14 +42,20 @@ public:
   void collect_extruders();   // Fill e_stepper_mm and extruder from the E stepper counts
   void notify_update();
   virtual void serialize(agent::JsonWriter& writer) const override;
+  virtual void serialize_machine(agent::JsonWriter&) const {}   // More about the machine's build, where it can be changed
 
   // Added to a native (Marlin) position to get the simulator's world position, for kinematics whose world is not
   // Marlin's coordinates (SCARA). The agent interface reports positions in Marlin's frame, so this is taken out there.
   glm::vec3 world_from_native {};
 
-  // The joint angles in degrees, when the kinematics have them (SCARA: the shoulder from +X, and the elbow from the upper arm)
+  // The joint angles in degrees, when the kinematics have them (SCARA: the shoulder from +X, and the elbow from the upper arm.
+  // Polar: the radius in mm, and the table)
   bool has_joints = false;
   glm::vec2 joint_angles_deg {};
+
+  // Hanging plotter: the belt from each motor to the pen (left, right), in mm
+  bool has_belts = false;
+  glm::vec2 belt_mm {};
 
   // Where the bed probe's tip is, when the kinematics know (SCARA, whose probe turns with the arm)
   bool has_probe_tip = false;
@@ -143,4 +149,39 @@ public:
 
   // Joint angles in degrees from the stepper positions: shoulder (theta) and elbow (psi, relative to the proximal arm)
   glm::vec2 joint_angles() const;
+};
+
+// Hanging plotter (POLARGRAPH): the X and Y steppers let out the left and right belts, and the pen hangs where the
+// two meet. The machine is what's built and measured (motor spacing, belt let out when the limit switch trips), which
+// starts out matching the Marlin configuration. Marlin's idea of it (M665) can differ, and then the drawing is
+// distorted as it would be on the wall.
+class PolargraphKinematicSystem : public KinematicSystem {
+public:
+  PolargraphKinematicSystem(std::function<void(kinematic_state&)> on_kinematic_update);
+  virtual void ui_widget() override;
+  virtual void kinematic_update() override;
+  virtual bool apply(const agent::JsonValue& body, std::string& error) override;
+  virtual void serialize_machine(agent::JsonWriter& writer) const override;
+
+  // Where the pen hangs with these belt lengths: X from the left motor, Y below the motors
+  static glm::dvec2 hang(const double left, const double right, const double span);
+
+  float span;                 // Between the motors (mm)
+  glm::vec2 home_belt;        // Belt let out on each side where its limit switch trips (mm)
+  float slack[2] {};          // Belt let out but not pulled straight (mm): the pen hangs from the other one
+  glm::vec2 center, motors;   // Marlin XY midway between the motors, and the left motor
+
+  bool switch_hit(const int side) const;
+  float weight_drop(const int side) const;  // The counterweight's distance below its motor (mm)
+};
+
+// Polar (POLAR): the X stepper moves the tool along a radius, the Y stepper turns the table (degrees)
+class PolarKinematicSystem : public KinematicSystem {
+public:
+  PolarKinematicSystem(std::function<void(kinematic_state&)> on_kinematic_update);
+  virtual void ui_widget() override;
+  virtual void kinematic_update() override;
+  glm::vec2 joints() const;   // Radius (mm) and table angle (degrees)
+  static glm::vec2 home();    // ...where Marlin's home position is
+  bool index_hit() const;     // The table's index mark is at its switch. It comes around on every turn.
 };

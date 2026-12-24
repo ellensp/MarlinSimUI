@@ -87,7 +87,7 @@ Command-line options:
 | `--agent-port <n>` | Enable the agent interface on `127.0.0.1:<n>` (or `MARLIN_SIM_AGENT_PORT`). |
 | `--serial-port <n>` | TCP port for the raw G-code socket (default 8099, or `MARLIN_SIM_SERIAL_PORT`). |
 | `--no-audio` | Disable buzzer emulation. |
-| `--machine <type>` | Viewport printer model: `bedslinger`, `cube`, `delta`, `scara`, `belt` or `toolchanger`. |
+| `--machine <type>` | Viewport printer model: `bedslinger`, `cube`, `delta`, `scara`, `belt`, `toolchanger`, `plotter`, `polargraph` or `polar`. |
 | `--belt-angle <deg>` | Belt printer gantry tilt from the belt, 1 to 89 degrees (default 45). |
 
 ### 3D printer models in the Viewport
@@ -99,6 +99,20 @@ your configuration (bed size, Z height, delta geometry).
   **Belt Printer** (`BELTPRINTER`: a cube frame without bottom or back, tilted over two rollers and a belt)
   and **Toolchanger** (`SWITCHING_TOOLHEAD`, `MAGNETIC_SWITCHING_TOOLHEAD` or `ELECTROMAGNETIC_SWITCHING_TOOLHEAD`: a shallow Cube whose bed rides a single central pillar and threaded rod, with tools parked in rear docks).
   DELTA builds show the Delta, SCARA builds the SCARA, BELTPRINTER builds the Belt Printer, switching-toolhead builds the Toolchanger; other builds offer the Bedslinger and the Cube.
+- **Plotters** draw with a pen, and the ink stays on the paper in the color and line width of the pen that drew it:
+  - **Plotter**: an XY gantry (Cartesian or Core) over a table.
+  - **Hanging Plotter** (`POLARGRAPH`, like the Makelangelo): the pen hangs on two belts from motors at the top corners
+    of a wall board, with a D battery on the end of each belt as its counterweight.
+  - **Polar** (`POLAR`): a turning table under a tool on a rail, with a pen or with hotends.
+- **The pen** is lifted by the first free servo (`M280 P0 S90` up, `S50` down), a solenoid on `SOL0_PIN` (`M380 S0` / `M381 S0`,
+  with `MANUAL_SOLENOID_CONTROL`) or the Z axis. A build has a pen when it has `POLARGRAPH`, `PEN_UP_DOWN_MENU`, or no
+  extruder, laser or spindle; `#define SIM_PLOTTER` gives one to any other. A servo takes time to swing, as a real one does.
+  With `EXTRUDERS` over 1, `T0`, `T1`... choose the pen. Otherwise swap pens in the **Pen** panel, where the colors, line widths, paper
+  and lift are also set, and the drawing can be saved as an SVG.
+- **Hanging plotter calibration:** the **Polargraph Kinematic System** panel changes the machine as built: the motor spacing, and
+  the belt let out when each limit switch trips. Marlin's own idea of it is `M665`. Where they differ, the drawing is distorted as
+  it would be on the wall. The belt sliders slip a belt without the stepper knowing.
+- Ready-made configurations and a test are in [test/plotters](test/plotters/README.md).
 - **Toolchanger:** the docks sit at `SWITCHING_TOOLHEAD_X_POS[]` and `SWITCHING_TOOLHEAD_Y_POS`. Docks in the front half of the bed
   (`Y_POS` below the bed's Y center) are at the front, otherwise at the rear. Rear docks hold hotend-only tools and carry the bed on a
   central pillar (E3D Toolchanger style); front docks hold whole toolheads with motor and fan (Prusa XL style) and carry the bed on Z

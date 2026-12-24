@@ -11,6 +11,7 @@
 #include "ExtruderColors.h"
 #include "ExternalInterrupts.h"
 #include "Cutter.h"
+#include "Pen.h"
 #include <src/module/motion.h> // motion.hotend_offset
 #if HAS_BED_PROBE
   #include <src/module/probe.h> // probe.offset (M851)
@@ -133,6 +134,7 @@ void KinematicSystem::notify_update() {
   ExtruderColors::observe(e_stepper_mm);
   FilamentChanger::apply_colors(state);
   Cutter::observe(state.position - world_from_native);   // Where the laser or spindle is cutting
+  Pen::observe(state.position - world_from_native);      // ...or the pen drawing
   on_kinematic_update(state);
   ExternalInterrupts::sample();   // The move may have tripped an endstop or probe
 }
@@ -176,8 +178,22 @@ void KinematicSystem::serialize(agent::JsonWriter& writer) const {
   if (has_joints) {
     writer.key("joints");
     writer.begin_object();
-    writer.member("theta", joint_angles_deg.x);
-    writer.member("psi", joint_angles_deg.y);
+    #if ENABLED(POLAR)
+      writer.member("radius", joint_angles_deg.x);
+      writer.member("theta", joint_angles_deg.y);
+    #else
+      writer.member("theta", joint_angles_deg.x);
+      writer.member("psi", joint_angles_deg.y);
+    #endif
+    writer.end_object();
+  }
+
+  if (has_belts) {
+    writer.key("belts");
+    writer.begin_object();
+    writer.member("left", belt_mm.x);
+    writer.member("right", belt_mm.y);
+    serialize_machine(writer);
     writer.end_object();
   }
 
@@ -951,3 +967,204 @@ void ScaraKinematicSystem::ui_widget() {
 }
 
 #endif // SCARA
+
+#if ENABLED(POLARGRAPH)
+
+//
+// Hanging plotter: a motor at each top corner, and the pen on two belts between them. Each stepper position is the
+// length of belt from its motor to the pen, so Marlin homes by letting each belt out to its limit switch. The motors
+// are at the top corners of Marlin's draw area (see inverse_kinematics in Marlin's module/polargraph.cpp).
+//
+// The world is the bed's (0..X_BED_SIZE, 0..Y_BED_SIZE), stood up against a wall by the viewport.
+//
+PolargraphKinematicSystem::PolargraphKinematicSystem(std::function<void(kinematic_state&)> on_kinematic_update) : KinematicSystem(on_kinematic_update) {
+  collect_steppers();
+  center = { (X_MIN_POS + X_MAX_POS) * 0.5f, Y_MAX_POS };
+  span = X_MAX_POS - (X_MIN_POS);
+  motors = { center.x - span * 0.5f, center.y };
+  world_from_native = { X_BED_SIZE * 0.5f - (X_CENTER), Y_BED_SIZE * 0.5f - (Y_CENTER), 0 };
+
+  // A switch at the end of the belt trips with the whole belt out. Homing the other way, it's wherever Marlin says home is.
+  const float dx[2] = { X_HOME_POS - motors.x, motors.x + span - (X_HOME_POS) }, dy = motors.y - (Y_HOME_POS);
+  home_belt = { X_HOME_DIR > 0 ? float(POLARGRAPH_MAX_BELT_LEN) : std::hypot(dx[0], dy),
+                Y_HOME_DIR > 0 ? float(POLARGRAPH_MAX_BELT_LEN) : std::hypot(dx[1], dy) };
+
+  // Power up with the pen hanging somewhere around the middle
+  srand(time(0));
+  const float x = span * (0.35f + 0.3f * (rand() % 100) / 100.0f), y = Y_BED_SIZE * (0.4f + 0.2f * (rand() % 100) / 100.0f);
+  hardware_offset.push_back(glm::vec3{ std::hypot(x, y), std::hypot(span - x, y), rand() % 10 });
+  has_belts = true;
+}
+
+glm::dvec2 PolargraphKinematicSystem::hang(const double left, const double right, const double span) {
+  if (left + right <= span)                                         // Stretched straight between the motors (they would stall)
+    return { span * left / std::max(left + right, 1e-6), 0 };
+  const double x = (left * left - right * right + span * span) / (2 * span);
+  if (x < 0)    return { 0, left };                                 // The right belt is slack: straight down from the left motor
+  if (x > span) return { span, right };                             // ...and the other way around
+  return { x, std::sqrt(std::max(0.0, left * left - x * x)) };
+}
+
+void PolargraphKinematicSystem::kinematic_update() {
+  const glm::dvec3 moved {
+    std::static_pointer_cast<StepperDriver>(steppers[AxisIndex::X])->steps() / steps_per_unit[0] * (((INVERT_X_DIR * 2) - 1) * -1.0),
+    std::static_pointer_cast<StepperDriver>(steppers[AxisIndex::Y])->steps() / steps_per_unit[1] * (((INVERT_Y_DIR * 2) - 1) * -1.0),
+    #if NUM_Z_STEPPERS > 0
+      std::static_pointer_cast<StepperDriver>(steppers[AxisIndex::Z])->steps() / steps_per_unit[2] * (((INVERT_Z_DIR * 2) - 1) * -1.0)
+    #else
+      0.0
+    #endif
+  };
+  collect_extruders();
+
+  const double left = std::max(0.0, hardware_offset[0].x + moved.x), right = std::max(0.0, hardware_offset[0].y + moved.y);
+  motors.x = center.x - span * 0.5f;
+  const glm::dvec2 at = hang(left, right, span);
+  belt_mm = { left, right };
+  slack[0] = std::max(0.0, left - std::hypot(at.x, at.y));
+  slack[1] = std::max(0.0, right - std::hypot(span - at.x, at.y));
+
+  const glm::vec3 pen = glm::vec3(motors.x + at.x, motors.y - at.y, hardware_offset[0].z + moved.z) + world_from_native;
+  for (size_t i = 0; i < effector_count; ++i)
+    state.effector_position[i] = { glm::vec3(moved), glm::vec4(pen, extruder[i]), extruder_color(i) };
+
+  state.position = state.effector_position[0].position;
+  notify_update();
+}
+
+bool PolargraphKinematicSystem::switch_hit(const int side) const {
+  const bool to_max = side ? Y_HOME_DIR > 0 : X_HOME_DIR > 0;
+  return to_max ? belt_mm[side] >= home_belt[side] : belt_mm[side] <= home_belt[side];
+}
+
+// Belt let out to the pen is belt taken in from the counterweight, which reaches its motor as the belt runs out
+float PolargraphKinematicSystem::weight_drop(const int side) const {
+  constexpr float at_end = 45;
+  const float whole = (side ? Y_HOME_DIR > 0 : X_HOME_DIR > 0) ? home_belt[side] : std::max(home_belt[side], float(POLARGRAPH_MAX_BELT_LEN));
+  return std::max(0.0f, at_end + whole - belt_mm[side]);
+}
+
+void PolargraphKinematicSystem::serialize_machine(agent::JsonWriter& w) const {
+  w.member("home_left", home_belt.x);
+  w.member("home_right", home_belt.y);
+  w.member("span", span);
+  w.member("slack_left", slack[0]);
+  w.member("slack_right", slack[1]);
+}
+
+// Change the machine: {"span": mm} between the motors, {"home_left"/"home_right": mm} of belt where the limit switches trip.
+// {"left"/"right": mm} slips a belt to this length without the stepper knowing.
+bool PolargraphKinematicSystem::apply(const agent::JsonValue& body, std::string& error) {
+  bool applied = false;
+  auto number = [&](const char* key, const float lo, const float hi, std::function<void(float)> set) {
+    double v;
+    if (!body.get_double(key, v)) return true;
+    if (!(v >= lo && v <= hi)) { error = std::string("'") + key + "' must be " + std::to_string(lo) + " to " + std::to_string(hi); return false; }
+    set(float(v)); applied = true; return true;
+  };
+  if (!number("span", 50, 10000, [&](const float v) { span = v; })) return false;
+  if (!number("home_left", 1, 10000, [&](const float v) { home_belt.x = v; })) return false;
+  if (!number("home_right", 1, 10000, [&](const float v) { home_belt.y = v; })) return false;
+  if (!number("left", 0, 10000, [&](const float v) { hardware_offset[0].x += v - belt_mm.x; })) return false;
+  if (!number("right", 0, 10000, [&](const float v) { hardware_offset[0].y += v - belt_mm.y; })) return false;
+  if (applied) kinematic_update();
+  else error = "expected 'span', 'home_left', 'home_right', 'left' or 'right'";
+  return applied;
+}
+
+void PolargraphKinematicSystem::ui_widget() {
+  const char* const names[2] = { "Left Belt", "Right Belt" };
+  bool changed = false;
+  for (int i = 0; i < 2; ++i) {
+    float value = belt_mm[i];
+    if (ImGui::SliderFloat(names[i], &value, 0, std::max(home_belt[i], float(POLARGRAPH_MAX_BELT_LEN)), "%.1f mm")) {
+      hardware_offset[0][i] += value - belt_mm[i];   // The belt slips: the stepper doesn't know
+      changed = true;
+    }
+  }
+  if (slack[0] > 0.5f || slack[1] > 0.5f) ImGui::Text("Slack: left %.1f, right %.1f mm", slack[0], slack[1]);
+  ImGui::Separator();
+  ImGui::TextUnformatted("The machine as built (Marlin's is M665)");
+  changed |= ImGui::DragFloat("Motor Spacing", &span, 0.5f, 50, 10000, "%.1f mm");
+  ImGui::DragFloat("Left Belt at Switch", &home_belt.x, 0.5f, 1, 10000, "%.1f mm");
+  ImGui::DragFloat("Right Belt at Switch", &home_belt.y, 0.5f, 1, 10000, "%.1f mm");
+  if (changed) kinematic_update();
+  const glm::vec3 p = state.position - world_from_native;
+  ImGui::Text("Pen: X%.2f Y%.2f", p.x, p.y);
+}
+
+#endif // POLARGRAPH
+
+#if ENABLED(POLAR)
+
+//
+// Polar: the tool moves on a straight rail over a turning table. It draws on the table, so its position is given in
+// the table's own frame, which is Marlin's: at radius r and table angle theta, the tool is over (r, theta) of the table.
+// POLAR_CENTER_OFFSET is how far the rail passes to the side of the table's center.
+//
+PolarKinematicSystem::PolarKinematicSystem(std::function<void(kinematic_state&)> on_kinematic_update) : KinematicSystem(on_kinematic_update) {
+  collect_steppers();
+  world_from_native = { X_BED_SIZE * 0.5f - (X_CENTER), Y_BED_SIZE * 0.5f - (Y_CENTER), 0 };
+  // Power up short of the endstops, so G28 moves each axis
+  const glm::vec2 h = home();
+  hardware_offset.push_back(glm::vec3{ X_HOME_DIR > 0 ? h.x * 0.5f : h.x + 20, h.y - Y_HOME_DIR * 40, Z_MAX_POS * 0.1f });
+  has_joints = true;
+}
+
+glm::vec2 PolarKinematicSystem::home() {
+  return { std::hypot(float(X_HOME_POS), float(Y_HOME_POS)), glm::degrees(std::atan2(float(Y_HOME_POS), float(X_HOME_POS))) };
+}
+
+glm::vec2 PolarKinematicSystem::joints() const { return joint_angles_deg; }
+
+// The mark is 10 degrees wide, beginning at the home angle in the homing direction
+bool PolarKinematicSystem::index_hit() const {
+  const float past = (joint_angles_deg.y - home().y) * (Y_HOME_DIR > 0 ? 1 : -1);
+  return past - 360.0f * std::floor(past / 360.0f) <= 10.0f;
+}
+
+void PolarKinematicSystem::kinematic_update() {
+  const glm::vec3 joint {
+    std::static_pointer_cast<StepperDriver>(steppers[AxisIndex::X])->steps() / steps_per_unit[0] * (((INVERT_X_DIR * 2) - 1) * -1.0),
+    std::static_pointer_cast<StepperDriver>(steppers[AxisIndex::Y])->steps() / steps_per_unit[1] * (((INVERT_Y_DIR * 2) - 1) * -1.0),
+    std::static_pointer_cast<StepperDriver>(steppers[AxisIndex::Z])->steps() / steps_per_unit[2] * (((INVERT_Z_DIR * 2) - 1) * -1.0)
+  };
+  collect_extruders();
+
+  const float r = hardware_offset[0].x + joint.x, theta = hardware_offset[0].y + joint.y,
+              t = glm::radians(theta), c = std::cos(t), s = std::sin(t);
+  joint_angles_deg = { r, theta };
+
+  // The rail is along the world's +X and the table is turned back by theta, so turn the tool forward onto the table
+  for (size_t i = 0; i < effector_count; ++i) {
+    const glm::vec3 o = hotend_offset_mm(i);
+    const glm::vec2 at { r + o.x, o.y - float(POLAR_CENTER_OFFSET) };
+    const glm::vec3 tip = glm::vec3(at.x * c - at.y * s, at.x * s + at.y * c, hardware_offset[0].z + joint.z + o.z) + world_from_native;
+    state.effector_position[i] = { joint, glm::vec4(tip, extruder[i]), extruder_color(i) };
+  }
+
+  state.position = state.effector_position[0].position;
+  notify_update();
+}
+
+void PolarKinematicSystem::ui_widget() {
+  float value = joint_angles_deg.x;
+  if (ImGui::SliderFloat("Radius (mm)", &value, -float(PRINTABLE_RADIUS), float(PRINTABLE_RADIUS))) {
+    hardware_offset[0].x += value - joint_angles_deg.x;
+    kinematic_update();
+  }
+  value = joint_angles_deg.y;
+  if (ImGui::SliderFloat("Table (deg)", &value, -720, 720)) {
+    hardware_offset[0].y += value - joint_angles_deg.y;
+    kinematic_update();
+  }
+  value = state.position.z;
+  if (ImGui::SliderFloat("Z (mm)", &value, Z_MIN_POS, Z_MAX_POS)) {
+    hardware_offset[0].z += value - state.position.z;
+    kinematic_update();
+  }
+  const glm::vec3 p = state.position - world_from_native;
+  ImGui::Text("On the table: X%.2f Y%.2f", p.x, p.y);
+}
+
+#endif // POLAR

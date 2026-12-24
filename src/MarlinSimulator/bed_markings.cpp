@@ -21,6 +21,9 @@
   #include <src/feature/bedlevel/bedlevel.h>
 #endif
 #include <src/module/motion.h>
+#if ENABLED(POLARGRAPH)
+  #include <src/module/polargraph.h> // draw_area_min / max
+#endif
 
 #undef abs
 #undef min
@@ -164,7 +167,11 @@ struct Inputs {
       reach_on = motion.soft_endstop._enabled;    // M211 S0/S1 (not the brief "loose" state)
       reach_min = { motion.soft_endstop.min.x, motion.soft_endstop.min.y };
       reach_max = { motion.soft_endstop.max.x, motion.soft_endstop.max.y };
-      #if IS_KINEMATIC && DISABLED(SCARA)   // (A SCARA's software endstops are a box, like a Cartesian's)
+      #if ENABLED(POLARGRAPH)
+        // Marlin limits a hanging plotter to its draw area (M665), whose top corners are the motors
+        reach_min = { draw_area_min.x, draw_area_min.y };
+        reach_max = { draw_area_max.x, draw_area_max.y };
+      #elif IS_KINEMATIC && DISABLED(SCARA)   // (A SCARA's software endstops are a box, like a Cartesian's)
         // The radius Marlin clamps XY moves to (see Motion::update_software_endstops).
         // Motion::apply_limits clamps (target - hotend offset), so it's centered on the offset.
         reach_radius = std::min({ std::abs(std::max(reach_min.x, reach_min.y)), reach_max.x, reach_max.y });
@@ -336,7 +343,7 @@ bool BedMarkings::update(const BedZ& bed_z, const bool force) {
   // Tool reach: dashed outline of the software endstops, darker when M211 has them off
   if (in.has_reach) {
     const glm::vec4& col = in.reach_on ? col_reach : col_reach_off;
-    #if IS_KINEMATIC && DISABLED(SCARA)
+    #if IS_KINEMATIC && NONE(SCARA, POLARGRAPH)
       p.ring(in.reach_center, in.reach_radius, reach_w, col, true);
     #else
       const glm::vec2 a = in.reach_min, c = in.reach_max, b { c.x, a.y }, d { a.x, c.y };

@@ -20,7 +20,9 @@
 
 #include "hardware/KinematicSystem.h" // hotend_offset_mm
 #include "hardware/Cutter.h"          // The laser accessory's offset
+#include "hardware/Pen.h"             // How the pen is lifted
 #include "scara_frame.h"
+#include "plotter.h"
 
 #undef abs
 #undef min
@@ -51,6 +53,10 @@ namespace color {
   constexpr glm::vec4 brass   { 0.85f, 0.65f, 0.25f, 1.0f }; // Nozzle
   constexpr glm::vec4 screw   { 0.45f, 0.46f, 0.50f, 1.0f }; // Lead screws
   constexpr glm::vec4 joint   { 0.62f, 0.63f, 0.66f, 1.0f }; // Ball joints
+  constexpr glm::vec4 wood    { 0.72f, 0.58f, 0.42f, 1.0f }; // Plotter table / wall board
+  constexpr glm::vec4 belt    { 0.12f, 0.12f, 0.13f, 1.0f }; // Timing belts
+  constexpr glm::vec4 copper  { 0.80f, 0.48f, 0.22f, 1.0f }; // The top of a battery
+  constexpr glm::vec4 servo   { 0.12f, 0.30f, 0.70f, 1.0f }; // Hobby servo
   constexpr glm::vec4 probe   { 0.20f, 0.55f, 0.90f, 1.0f }; // Bed probe body (stands out from the head)
 }
 
@@ -436,6 +442,9 @@ MachineType machine_type_from_name(const char* name) {
   if (n == "scara")                      return MACHINE_SCARA;
   if (n == "belt" || n == "beltprinter") return MACHINE_BELT;
   if (n == "toolchanger" || n == "tools") return MACHINE_TOOLCHANGER;
+  if (n == "plotter")                    return MACHINE_PLOTTER;
+  if (n == "polargraph" || n == "hanging") return MACHINE_POLARGRAPH;
+  if (n == "polar")                      return MACHINE_POLAR;
   return MACHINE_TYPE_COUNT;
 }
 
@@ -447,6 +456,9 @@ const char* MachineModel::type_name(const MachineType type) {
     case MACHINE_SCARA:      return "SCARA";
     case MACHINE_BELT:       return "Belt Printer";
     case MACHINE_TOOLCHANGER: return "Toolchanger";
+    case MACHINE_PLOTTER:    return "Plotter";
+    case MACHINE_POLARGRAPH: return "Hanging Plotter";
+    case MACHINE_POLAR:      return "Polar";
     default:                 return "?";
   }
 }
@@ -461,10 +473,16 @@ bool MachineModel::is_available(const MachineType type) {
     return type == MACHINE_SCARA;
   #elif ENABLED(BELTPRINTER)
     return type == MACHINE_BELT;
+  #elif ENABLED(POLARGRAPH)
+    return type == MACHINE_POLARGRAPH;
+  #elif ENABLED(POLAR)
+    return type == MACHINE_POLAR;
   #elif ANY(SWITCHING_TOOLHEAD, MAGNETIC_SWITCHING_TOOLHEAD, ELECTROMAGNETIC_SWITCHING_TOOLHEAD)
     return type == MACHINE_TOOLCHANGER;
+  #elif SIM_PEN
+    return type == MACHINE_PLOTTER;
   #else
-    return type < MACHINE_TYPE_COUNT && type != MACHINE_DELTA && type != MACHINE_SCARA && type != MACHINE_BELT && type != MACHINE_TOOLCHANGER;
+    return type == MACHINE_BEDSLINGER || type == MACHINE_CUBE;
   #endif
 }
 
@@ -475,8 +493,14 @@ MachineType MachineModel::default_type() {
     return MACHINE_SCARA;
   #elif ENABLED(BELTPRINTER)
     return MACHINE_BELT;
+  #elif ENABLED(POLARGRAPH)
+    return MACHINE_POLARGRAPH;
+  #elif ENABLED(POLAR)
+    return MACHINE_POLAR;
   #elif ANY(SWITCHING_TOOLHEAD, MAGNETIC_SWITCHING_TOOLHEAD, ELECTROMAGNETIC_SWITCHING_TOOLHEAD)
     return MACHINE_TOOLCHANGER;
+  #elif SIM_PEN
+    return MACHINE_PLOTTER;
   #elif IS_CORE || ANY(MARKFORGED_XY, MARKFORGED_YX)
     return MACHINE_CUBE;
   #else
@@ -680,6 +704,9 @@ void MachineModel::build(const MachineType new_type, std::shared_ptr<renderer::S
     case MACHINE_DELTA: build_delta(); break;
     case MACHINE_SCARA: build_scara(); break;
     case MACHINE_BELT:  build_belt(); break;
+    case MACHINE_PLOTTER:    build_plotter(); break;
+    case MACHINE_POLARGRAPH: build_polargraph(); break;
+    case MACHINE_POLAR:      build_polar(); break;
     default:            build_bedslinger(); break;
   }
 }
@@ -699,8 +726,11 @@ void MachineModel::set_visible(const bool vis) {
     if (auto mesh = renderer::get_mesh_by_id(part.mesh)) mesh->m_visible = vis;
 }
 
+// From the flat bed (GL) to a wall: its back edge becomes the top
+static const glm::quat wall_turn = glm::angleAxis(glm::half_pi<float>(), glm::vec3(1, 0, 0));
+
 // Where the bed and nozzle(s) are for a given T0 nozzle position (and, for IDEX, the X2 nozzle X)
-MachinePose MachineModel::pose(const glm::vec3 nozzle, const float x2) const {
+MachinePose MachineModel::pose(const glm::vec3 nozzle, const float x2, const float table_deg) const {
   MachinePose p;
   p.nozzle = nozzle;
   switch (type) {
@@ -729,6 +759,23 @@ MachinePose MachineModel::pose(const glm::vec3 nozzle, const float x2) const {
       p.scara_angles = { 0, 90 };   // No arm turn: arm_turn(p) is then just head_turn
       return p;
     }
+    case MACHINE_POLARGRAPH:
+      // The paper stands against the wall: Marlin's Y is up, and Z is away from it
+      p.bed_turn = wall_turn;
+      p.nozzle_world = p.on_bed({ nozzle.x, 0, -nozzle.y });
+      return p;
+    case MACHINE_POLAR: {
+      // The tool is over its place on the table, which has turned back by the table angle
+      const glm::vec3 center { bed_x * 0.5f, 0, -bed_y * 0.5f };
+      p.bed_turn = glm::angleAxis(glm::radians(-table_deg), glm::vec3(0, 1, 0));
+      p.bed_offset = center - p.bed_turn * center;
+      p.nozzle_world = p.on_bed({ nozzle.x, SIM_PEN ? 0.0f : nozzle.z, -nozzle.y });
+      return p;
+    }
+    case MACHINE_PLOTTER:
+      // Only the pen moves up and down (pen_height)
+      p.nozzle_world = { nozzle.x, 0, -nozzle.y };
+      return p;
     default: break; // Delta: the bed is fixed
   }
   p.nozzle_world = glm::vec3(nozzle.x, nozzle.z, -nozzle.y) + p.bed_offset;
@@ -1919,4 +1966,284 @@ void MachineModel::build_belt() {
     for (float z = rear_c + stripe_pitch; z + stripe_w <= front_c; z += stripe_pitch)
       add_box(b, {bx0, y_c - R_o - 0.15f, z}, {bx1, y_c - R_o + 0.5f, z + stripe_w}, stripe);
   }, [stripe_z](renderer::Mesh& m, const MachinePose& p) { move_to(m, {0, 0, -stripe_z(p.nozzle.z)}); });
+}
+
+//
+// The pen and what lifts it, shared by the plotters. Modeled standing on flat paper (tip at the origin when down, Y up)
+// and turned with the paper, so on a hanging plotter "up" is away from the wall.
+//
+// The holder block grips the pen and slides up and down with it. Beside it, whichever lifts it:
+//   Servo:    the horn swings up under a tab on the holder
+//   Solenoid: the plunger pulls the tab
+//   Z axis:   a motor and lead screw drive the tab
+//
+namespace pen_parts {
+  constexpr float pen_r = 5.5f, pen_len = 125;      // A marker
+  constexpr float grip_h = 26, grip_half = 10;      // Holder block
+  constexpr float horn_len = 17;                    // Servo horn, pivot to tip
+  constexpr float lift_x = 20;                      // The servo shaft, solenoid or screw, to the right of the pen
+  constexpr float plate_z = -18;                    // Front face of the carriage plate behind the pen
+  constexpr float beam_z = -26;                     // ...and its back face, on the beam
+
+  // Turned with the paper where that is a wall. (A polar table turns under the pen.)
+  static glm::quat turn(const MachinePose& p, const MachineType type) { return type == MACHINE_POLARGRAPH ? p.bed_turn : glm::quat(1, 0, 0, 0); }
+
+  static void add_pen(VertexBuffer& b) {
+    add_cylinder(b, {0, 0, 0}, {0, 3, 0}, 0.8f, color::dark, 10);
+    add_cylinder(b, {0, 3, 0}, {0, 9, 0}, 2.2f, color::dark, 12);
+    add_cylinder(b, {0, 9, 0}, {0, 16, 0}, 3.8f, color::dark, 16);
+    add_cylinder(b, {0, 16, 0}, {0, pen_len, 0}, pen_r, color::rod, 20);
+  }
+}
+
+void MachineModel::add_pen_head(const float grip, const bool plate) {
+  using namespace pen_parts;
+  const Pen::Lift lift = Pen::look().lift;
+  const MachineType t = type;
+  const float grip_top = grip + grip_h, tab = grip_top + 3;                     // The tab's underside, with the pen down
+  const float travel = lift == Pen::Z_AXIS ? std::min(bed_z, 100.0f) : 0.0f;    // A Z axis lifts it this far
+
+  auto fixed = [t](renderer::Mesh& m, const MachinePose& p) { m.m_position = p.nozzle_world; m.m_rotation = turn(p, t); };
+  auto lifted = [t](renderer::Mesh& m, const MachinePose& p) { m.m_rotation = turn(p, t); m.m_position = p.nozzle_world + m.m_rotation * glm::vec3(0, p.pen_height, 0); };
+
+  // Fixed to the carriage: its plate, and the servo, solenoid or Z motor
+  add_part([&](VertexBuffer& b) {
+    const float top = lift == Pen::Z_AXIS ? tab + travel + 14 : tab + 12;
+    if (plate) add_box(b, {-24, grip - 8, beam_z}, {lift_x + 16, top, plate_z}, color::printed);
+    const float back = plate ? plate_z : -6;                                    // A gondola has no plate: mounts stand on its ring
+    switch (lift) {
+      case Pen::SERVO:
+        add_box(b, {lift_x - 6, tab - 9, -6}, {lift_x + 17, tab + 3, 10}, color::servo);
+        add_cylinder(b, {lift_x, tab - 3, 10}, {lift_x, tab - 3, 16}, 3, color::rod, 12);
+        if (plate) add_box(b, {lift_x - 6, tab - 9, back}, {lift_x + 12, tab + 3, -6}, color::printed);
+        else       add_box(b, {lift_x + 2, 16, -5}, {lift_x + 14, tab - 9, 7}, color::printed);
+        break;
+      case Pen::SOLENOID:
+        add_cylinder(b, {lift_x, grip - 6, 2}, {lift_x, tab - 6, 2}, 7, color::dark, 20);
+        if (plate) add_box(b, {lift_x - 7, grip - 4, back}, {lift_x + 7, tab - 8, -4}, color::printed);
+        else       add_box(b, {lift_x - 5, 16, -3}, {lift_x + 5, grip - 5, 7}, color::printed);
+        break;
+      case Pen::Z_AXIS:
+        add_cylinder(b, {lift_x, grip, 2}, {lift_x, top, 2}, 4, color::screw, 12);
+        add_motor(b, {lift_x + 4, top + nema17 * 0.5f, 2});
+        add_box(b, {lift_x - 10, top - 6, back}, {lift_x + 12, top, 10}, color::printed);
+        break;
+    }
+  }, fixed, false);
+
+  // The holder, with the tab reaching over to the lift
+  add_part([&](VertexBuffer& b) {
+    add_box(b, {-grip_half, grip, plate ? plate_z : -grip_half}, {grip_half, grip_top, grip_half}, color::printed);
+    if (lift == Pen::SERVO) {
+      add_box(b, {-4, grip_top, 6}, {6, tab, 17}, color::printed);              // A post up to the tab, in the horn's plane
+      add_box(b, {-6, tab, 6}, {8, tab + 4, 17}, color::printed);
+    }
+    else {
+      add_box(b, {0, grip_top, -5}, {8, tab + 4, 9}, color::printed);
+      add_box(b, {0, tab, -5}, {lift_x + 7, tab + 4, 9}, color::printed);
+      if (lift == Pen::SOLENOID) add_cylinder(b, {lift_x, tab - 14, 2}, {lift_x, tab, 2}, 3, color::rod, 12);   // Plunger
+    }
+  }, lifted, false);
+
+  // The horn, tip under the tab: it turns as far as raises the tip by the pen's height
+  if (lift == Pen::SERVO)
+    add_part([&](VertexBuffer& b) {
+      add_box(b, {-horn_len, 0, -2}, {0, 3, 2}, color::heater);
+      add_cylinder(b, {0, 1.5f, -2.5f}, {0, 1.5f, 2.5f}, 4, color::heater, 16);
+    }, [t, tab](renderer::Mesh& m, const MachinePose& p) {
+      const glm::quat q = turn(p, t);
+      m.m_position = p.nozzle_world + q * glm::vec3(lift_x, tab - 3, 18.5f);
+      m.m_rotation = q * glm::angleAxis(-std::asin(glm::clamp(p.pen_height / horn_len, -1.0f, 1.0f)), glm::vec3(0, 0, 1));
+    }, false);
+
+  // The pen, in the color of its ink
+  const auto pen = add_part([](VertexBuffer& b) { add_pen(b); }, lifted, false);
+  renderer::get_mesh_by_id(pen)->m_shader_instance->set_uniform("u_tint", &pen_tint);
+}
+
+//
+// Plotter: a pen over a table. The gantry beam rides Y on two rails beside the paper and carries the pen along X.
+//
+//   Table (fixed):  a board, the two Y rails on it, and the Y motor behind the left rail (Core: both XY motors, at the back corners)
+//   Gantry (Y):     a block on each rail, the X beam across them, and the X motor on the beam's left end (not on a Core)
+//   Carriage (XY):  the plate on the front of the beam, with the pen, its holder and its lift
+//
+void MachineModel::build_plotter() {
+  using namespace pen_parts;
+  constexpr float w = 20, rail_x = 48;                                    // Extrusion width, and the rails' distance outside the paper's X travel
+  constexpr float board_top = -1, rail_top = board_top + w;               // The paper lies on the board with its top at 0
+  constexpr float block_h = 10, block_half = 28;                          // Gantry end blocks
+  constexpr float beam_lo = rail_top + block_h, beam_hi = beam_lo + 30;
+  const float x0 = std::min(0.0f, float(X_MIN_POS)), x1 = std::max(bed_x, float(X_MAX_POS)),
+              y0 = std::min(0.0f, float(Y_MIN_POS)), y1 = std::max(bed_y, float(Y_MAX_POS));
+  const float rail[2] = { x0 - rail_x, x1 + rail_x };
+  const float beam_mid = beam_z - w * 0.5f;                               // The beam, behind the pen
+  const float front = -y0 - beam_z + 10, back = -y1 + beam_mid - block_half - 6;
+  const bool core = ENABLED(IS_CORE);
+
+  bounds_min = { rail[0], 0, back }; bounds_max = { rail[1], beam_hi, front };
+
+  add_part([&](VertexBuffer& b) {
+    add_box(b, {rail[0] - 30, board_top - 14, back - nema17 - 14}, {rail[1] + 30, board_top, front + 10}, color::wood);
+    for (int s = 0; s < 2; ++s) {
+      add_box(b, {rail[s] - w * 0.5f, board_top, back}, {rail[s] + w * 0.5f, rail_top, front}, color::frame);
+      if (s && !core) continue;
+      add_motor(b, {rail[s], board_top + nema17 * 0.5f, back - nema17 * 0.5f - 4});
+      add_box(b, {rail[s] - nema17 * 0.5f, board_top, back - 4}, {rail[s] + nema17 * 0.5f, board_top + nema17, back}, color::printed);
+    }
+  });
+
+  add_part([&](VertexBuffer& b) {
+    for (const float x : rail)
+      add_box(b, {x - w * 0.5f - 4, rail_top - 12, beam_mid - block_half}, {x + w * 0.5f + 4, beam_lo, beam_mid + block_half}, color::printed);
+    add_box(b, {rail[0] - w * 0.5f, beam_lo, beam_mid - w * 0.5f}, {rail[1] + w * 0.5f, beam_hi, beam_mid + w * 0.5f}, color::frame);
+    if (!core) {
+      add_motor(b, {rail[0], beam_hi + 4 + nema17 * 0.5f, beam_mid});
+      add_box(b, {rail[0] - nema17 * 0.5f, beam_hi, beam_mid - nema17 * 0.5f}, {rail[0] + nema17 * 0.5f, beam_hi + 4, beam_mid + nema17 * 0.5f}, color::printed);
+    }
+  }, [](renderer::Mesh& m, const MachinePose& p) { move_to(m, {0, 0, p.nozzle_world.z}); });
+
+  add_pen_head(beam_lo + 4, true);
+}
+
+//
+// Hanging plotter (POLARGRAPH, as in the Makelangelo): a board on a wall with a motor at each top corner. A belt goes from
+// the pen holder up over each motor's pulley and down to a counterweight, a D battery, which keeps it from slipping.
+// Letting out belt lowers the pen and raises the battery, which trips the limit switch under the motor as the belt runs out.
+//
+// Everything is placed in the world, which has the wall's surface at Z = -1 (behind the paper) and up = Marlin Y.
+//
+namespace hanging_parts {
+  constexpr float pulley_r = 6.4f;      // 20 tooth GT2
+  constexpr float belt_z = 20;          // The belts' distance from the wall: clear of the batteries
+  constexpr float cell_r = 16.6f, cell_h = 58;   // D cell
+  constexpr float ring_r = 40;          // Pen holder
+
+  // A belt run is a unit cylinder, stretched between two points
+  static void stretch(renderer::Mesh& m, const glm::vec3 from, const glm::vec3 to) {
+    const glm::vec3 d = to - from;
+    const float len = glm::length(d);
+    m.m_position = from;
+    m.m_scale = { 1, std::max(len, 0.01f), 1 };
+    if (len > 0.01f) m.m_rotation = glm::quat(glm::vec3(0, 1, 0), d / len);
+  }
+
+  // Counterweight, hanging from the origin: a clip on the end of the belt, and the battery
+  static void add_battery(VertexBuffer& b) {
+    add_cylinder(b, {0, 1, 0}, {0, -9, 0}, 5, color::printed, 16);
+    add_cylinder(b, {0, -7, 0}, {0, -10, 0}, 9, color::printed, 20);
+    add_cylinder(b, {0, -10, 0}, {0, -13, 0}, 4.5f, color::rod, 16);                 // + terminal
+    add_cylinder(b, {0, -13, 0}, {0, -30, 0}, cell_r, color::copper, 32);
+    add_cylinder(b, {0, -30, 0}, {0, -13 - cell_h, 0}, cell_r, color::dark, 32);
+    add_cylinder(b, {0, -13 - cell_h, 0}, {0, -14 - cell_h, 0}, cell_r - 3, color::rod, 24);
+  }
+}
+
+void MachineModel::build_polargraph() {
+  using namespace hanging_parts;
+  constexpr float board_z = -1, board_d = 15, side = 90, above = 70, below = 60;
+  bounds_min = { 0, 0, board_z }; bounds_max = { bed_x, bed_y, 60 };
+
+  add_part([&](VertexBuffer& b) {
+    add_box(b, {-side, -below, board_z - board_d}, {bed_x + side, bed_y + above, board_z}, color::wood);
+  });
+
+  for (int s = 0; s < 2; ++s) {
+    const float out = s ? 1.0f : -1.0f;                                              // Away from the pen
+
+    // Motor through the board from behind, its pulley in front, and the limit switch under it
+    add_part([=](VertexBuffer& b) {
+      add_block(b, {0, 0, board_z - board_d - nema17 * 0.5f}, glm::vec3(nema17), color::dark);
+      add_box(b, {-26, -26, board_z}, {26, 26, board_z + 4}, color::printed);
+      add_cylinder(b, {0, 0, board_z}, {0, 0, belt_z + 7}, 2.5f, color::rod, 12);
+      add_cylinder(b, {0, 0, belt_z - 5}, {0, 0, belt_z + 5}, pulley_r - 1, color::frame, 20);
+      for (const float z : { belt_z - 6, belt_z + 5 }) add_cylinder(b, {0, 0, z}, {0, 0, z + 1}, pulley_r + 2, color::frame, 20);
+      add_box(b, {out * 14, -44, board_z}, {out * 22, -30, belt_z + 4}, color::dark);
+      add_box(b, {out * (pulley_r + 2), -44, belt_z - 3}, {out * 14, -42.5f, belt_z + 3}, color::rod);   // Its lever, in the clip's way
+    }, [s](renderer::Mesh& m, const MachinePose& p) { move_to(m, glm::vec3(p.motors[s], 0)); }, false);
+
+    auto over = [=](const MachinePose& p) { return glm::vec3(p.motors[s].x + out * pulley_r, p.motors[s].y, belt_z); };
+
+    // The belt from the pen, over the pulley, and down to the counterweight
+    add_part([](VertexBuffer& b) { add_cylinder(b, {0, 0, 0}, {0, 1, 0}, 1.4f, color::belt, 8); },
+      [=](renderer::Mesh& m, const MachinePose& p) { stretch(m, glm::vec3(glm::vec2(p.nozzle_world), belt_z), glm::vec3(p.motors[s] + glm::vec2(0, pulley_r), belt_z)); }, false);
+    add_part([](VertexBuffer& b) { add_cylinder(b, {0, 0, 0}, {0, 1, 0}, 1.4f, color::belt, 8); },
+      [=](renderer::Mesh& m, const MachinePose& p) { stretch(m, over(p) - glm::vec3(0, p.weight_drop[s], 0), over(p)); }, false);
+    add_part([](VertexBuffer& b) { add_battery(b); },
+      [=](renderer::Mesh& m, const MachinePose& p) { move_to(m, over(p) - glm::vec3(0, p.weight_drop[s], 0)); }, false);
+  }
+
+  // Pen holder: a ring standing off the paper on glides, with the belts meeting on a bearing around the pen.
+  // Built flat on the paper and stood up with it, like the pen.
+  add_part([&](VertexBuffer& b) {
+    add_cylinder(b, {0, 9, 0}, {0, 16, 0}, ring_r, color::printed, 40);
+    for (int i = 0; i < 3; ++i) {
+      const float a = glm::radians(30.0f + 120.0f * i);
+      add_cylinder(b, {std::cos(a) * (ring_r - 7), 0.6f, std::sin(a) * (ring_r - 7)}, {std::cos(a) * (ring_r - 7), 9, std::sin(a) * (ring_r - 7)}, 4, color::rod, 12);
+    }
+    add_cylinder(b, {0, 16, 0}, {0, 24, 0}, 9, color::rod, 24);
+  }, [](renderer::Mesh& m, const MachinePose& p) { m.m_position = p.nozzle_world; m.m_rotation = p.bed_turn; }, false);
+
+  add_pen_head(28, false);
+}
+
+//
+// Polar: a round table that turns, and a tool on a rail that passes over its center (or POLAR_CENTER_OFFSET to one side).
+//
+//   Base (fixed):   a slab with the table's motor on it, and a column beside the table
+//   Table:          turns on its motor. A tab on its rim marks where the table's 0 degrees is.
+//   Rail (Z):       the arm along X, on a block that rides the column, with the X motor at its outer end
+//   Carriage (XZ):  the tool: hotend(s), or a pen and its lift
+//
+// With a pen the arm stays put and the pen's own lift does the rest.
+//
+void MachineModel::build_polar() {
+  using namespace pen_parts;
+  #if ENABLED(POLAR)
+    constexpr float reach = PRINTABLE_RADIUS, side = POLAR_CENTER_OFFSET;
+  #else
+    constexpr float reach = bed_x * 0.5f, side = 0;
+  #endif
+  constexpr float w = 20, table_r = reach + 10, table_lo = -10;
+  constexpr float base_hi = table_lo - 6 - nema17, base_lo = base_hi - 14;
+  const glm::vec3 c { bed_x * 0.5f, 0, -bed_y * 0.5f };
+  const float rail_mid = side + beam_z - w * 0.5f;                        // The rail, behind the tool
+  const float column_x = c.x + table_r + 50;
+  const float arm_lo = SIM_PEN ? 34.0f : 52.0f, arm_hi = arm_lo + 30;     // Above the tool's tip
+  const float lift = SIM_PEN ? 0.0f : bed_z;
+
+  bounds_min = { c.x - table_r, base_lo, c.z - table_r }; bounds_max = { column_x + 40, lift + arm_hi, c.z + table_r };
+
+  add_part([&](VertexBuffer& b) {
+    add_box(b, {c.x - table_r * 0.6f, base_lo, c.z - std::max(60.0f, table_r * 0.6f)}, {column_x + 35, base_hi, c.z + std::max(60.0f, table_r * 0.6f)}, color::frame);
+    add_motor(b, {c.x, base_hi + nema17 * 0.5f, c.z});
+    add_box(b, {column_x - w * 0.5f, base_hi, c.z + rail_mid - w * 0.5f}, {column_x + w * 0.5f, lift + arm_hi + 20, c.z + rail_mid + w * 0.5f}, color::frame);
+  });
+
+  add_part([&](VertexBuffer& b) {
+    add_cylinder(b, {c.x, table_lo - 6, c.z}, {c.x, table_lo, c.z}, 20, color::printed, 24);
+    add_cylinder(b, {c.x, table_lo, c.z}, {c.x, SIM_PEN ? -1.0f : bed_top, c.z}, table_r, SIM_PEN ? color::wood : color::bed, 64);
+    add_box(b, {c.x + table_r - 2, table_lo, c.z - 5}, {c.x + table_r + 9, table_lo + 7, c.z + 5}, color::printed);
+  }, [](renderer::Mesh& m, const MachinePose& p) { m.m_position = p.bed_offset; m.m_rotation = p.bed_turn; });
+
+  add_part([&](VertexBuffer& b) {
+    const float z = c.z + rail_mid;
+    add_box(b, {c.x - 40, arm_lo, z - w * 0.5f}, {column_x - w * 0.5f - 6, arm_hi, z + w * 0.5f}, color::frame);
+    add_box(b, {column_x - w * 0.5f - 6, arm_lo - 8, z - w * 0.5f - 6}, {column_x + w * 0.5f + 6, arm_hi + 8, z + w * 0.5f + 6}, color::printed);
+    add_motor(b, {column_x + w * 0.5f + 6 + nema17 * 0.5f, (arm_lo + arm_hi) * 0.5f, z});
+  }, [](renderer::Mesh& m, const MachinePose& p) { move_to(m, {0, p.nozzle_world.y, 0}); });
+
+  #if SIM_PEN
+    add_pen_head(arm_lo + 4, true);
+  #else
+    add_part([&](VertexBuffer& b) {
+      glm::vec3 lo, hi;
+      hotend_extent(lo, hi);
+      add_box(b, {lo.x - 24, lo.y + 38, beam_z}, {hi.x + 24, hi.y + 88, plate_z}, color::printed);
+      add_box(b, {lo.x - 12, lo.y + 38, plate_z}, {hi.x + 12, hi.y + 48, hi.z + 12}, color::printed);
+      add_cold_ends(b);
+    }, [](renderer::Mesh& m, const MachinePose& p) { move_to(m, p.nozzle_world); }, false);
+    add_probe([=](const glm::vec2 q) { return glm::clamp(q, glm::vec2(-24, beam_z), glm::vec2(24, plate_z)); }, 38, 88);
+    add_hot_parts();
+  #endif
 }

@@ -6,6 +6,7 @@
 #include "hardware/print_bed.h"
 #include "hardware/bed_probe.h"
 #include "hardware/KinematicSystem.h"
+#include "hardware/Pen.h"
 
 #include <gl.h>
 #include <SDL2/SDL.h>
@@ -177,6 +178,17 @@ public:
   glm::vec4 cutter_tint {}, sheet_tint {};
   float cutter_glow = 0, no_glow = 0;
   uint64_t dwell_seen = 0;   // The last laser dwell drawn as a spot
+
+  // Plotter: the paper, and the ink on it. The first ink buffer is the line being drawn right now, the rest is done.
+  renderer::mesh_id_t m_paper_mesh = 0, m_ink_mesh = 0;
+  std::shared_ptr<renderer::ShaderProgram> ink_program;
+  Pen::Cursor ink_cursor {};
+  bool ink_visible = true;
+  float paper_glow = 0.85f;   // White from any side
+  float ink_min_width = 0.1f, viewport_height = 0;
+  void update_pen(const MachinePose& pose);
+  std::shared_ptr<KinematicSystem> kinematics;
+
   bool points_are_collinear(const glm::vec3 a, const glm::vec3 b, const glm::vec3 c, double const threshold) const;
 
   CameraMode camera_mode = CAMERA_TURNTABLE;
