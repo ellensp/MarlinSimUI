@@ -30,6 +30,7 @@ public:
   void process_command(Command cmd);
   void update();
   void interrupt(GpioEvent& ev);
+  void receive_byte(const uint8_t value);   // One SPI byte, from eight clocked bits or whole from SoftSpiBytes
   AgentEncoderInput* agent_encoder() override { return &agent_input; }
   void ui_init() override;
   void ui_widget() override;

@@ -1,4 +1,5 @@
 #include <thread>
+#include <soft_spi_bytes.h>
 #include <atomic>
 #include <cstring>
 #include <cstdlib>
@@ -85,6 +86,8 @@ static void print_usage(const char* argv0) {
   printf("  --accel-port <n>    Serve a simulated USB accelerometer on port <n>, for the Marlin USB Resonance Tester\n");
   printf("                      (also settable via MARLIN_SIM_ACCEL_PORT)\n");
   printf("  --no-audio          Disable audio/buzzer emulation\n");
+  printf("  --bit-level-spi     Toggle the display's clock and data pins for every bit, as on real hardware\n");
+  printf("                      (also MARLIN_SIM_BIT_LEVEL_SPI=1). Default: the display takes whole bytes, much faster\n");
   printf("  --machine <type>    Printer model in the Viewport: bedslinger, cube, delta, rotarydelta, scara, belt, toolchanger, plotter, polargraph, polar\n");
   printf("                      (default: from the Marlin configuration; DELTA, SCARA, BELTPRINTER, POLARGRAPH, POLAR and plotter builds allow only their own)\n");
   printf("  --belt-angle <deg>  Belt printer gantry tilt from the belt, 1-89 (default %g)\n", MachineModel::belt_default_tilt);
@@ -107,6 +110,7 @@ static bool parse_command_line(int argc, char** argv, CommandLineOptions& option
   env_port("MARLIN_SIM_AGENT_PORT", options.agent_port);
   env_port("MARLIN_SIM_WEBCAM_PORT", options.webcam_port);
   env_port("MARLIN_SIM_ACCEL_PORT", options.accel_port);
+  if (const char* env = getenv("MARLIN_SIM_BIT_LEVEL_SPI")) SoftSpiBytes::bit_level = strcmp(env, "0") != 0;
 
   for (int i = 1; i < argc; ++i) {
     const char* arg = argv[i];
@@ -139,6 +143,9 @@ static bool parse_command_line(int argc, char** argv, CommandLineOptions& option
     }
     else if (strcmp(arg, "--no-audio") == 0) {
       options.audio_enabled = false;
+    }
+    else if (strcmp(arg, "--bit-level-spi") == 0) {
+      SoftSpiBytes::bit_level = true;
     }
     else if (strcmp(arg, "--machine") == 0) {
       if (i + 1 >= argc || (machine_type_option = machine_type_from_name(argv[++i])) == MACHINE_TYPE_COUNT) {

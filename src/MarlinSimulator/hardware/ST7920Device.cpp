@@ -1,4 +1,5 @@
 #include <mutex>
+#include <soft_spi_bytes.h>
 #include <fstream>
 #include <cmath>
 #include <random>
@@ -23,6 +24,11 @@ ST7920Device::ST7920Device(pin_type clk, pin_type mosi, pin_type cs, pin_type be
 
   Gpio::attach(clk_pin, [this](GpioEvent& event){ this->interrupt(event); });
   Gpio::attach(cs_pin, [this](GpioEvent& event){ this->interrupt(event); });
+  // Whole bytes from Marlin's software SPI, in place of eight clocked bits (see soft_spi_bytes.h)
+  SoftSpiBytes::attach(clk_pin, mosi_pin, [this](uint8_t value){
+    incoming_byte = incoming_bit_count = 0;
+    if (Gpio::get_pin_value(cs_pin)) receive_byte(value);
+  });
   Gpio::attach(beeper_pin, [this](GpioEvent& event){ this->interrupt(event); });
   Gpio::attach(enc1_pin, [this](GpioEvent& event){ this->interrupt(event); });
   Gpio::attach(enc2_pin, [this](GpioEvent& event){ this->interrupt(event); });
@@ -271,19 +277,24 @@ void ST7920Device::update() {
   }
 }
 
+void ST7920Device::receive_byte(const uint8_t value) {
+  if (incoming_byte_count == 0 && (value & 0xF8) != 0xF8) {
+    incoming_byte_count++;
+  }
+  incoming_cmd[incoming_byte_count++] = value;
+  if (incoming_byte_count == 3) {
+    process_command({(incoming_cmd[0] & 0b100) != 0, (incoming_cmd[0] & 0b010) != 0, uint8_t(incoming_cmd[1] | incoming_cmd[2] >> 4)});
+    incoming_byte_count = 0;
+  }
+}
+
 void ST7920Device::interrupt(GpioEvent& ev) {
   if (ev.pin_id == clk_pin && ev.event == GpioEvent::RISE && Gpio::get_pin_value(cs_pin)){
     incoming_byte = (incoming_byte << 1) | Gpio::get_pin_value(mosi_pin);
     if (++incoming_bit_count == 8) {
-      if (incoming_byte_count == 0 && (incoming_byte & 0xF8) != 0xF8) {
-        incoming_byte_count++;
-      }
-      incoming_cmd[incoming_byte_count++] = incoming_byte;
+      const uint8_t value = incoming_byte;
       incoming_byte = incoming_bit_count = 0;
-      if (incoming_byte_count == 3) {
-        process_command({(incoming_cmd[0] & 0b100) != 0, (incoming_cmd[0] & 0b010) != 0, uint8_t(incoming_cmd[1] | incoming_cmd[2] >> 4)});
-        incoming_byte_count = 0;
-      }
+      receive_byte(value);
     }
   } else if (ev.pin_id == cs_pin && ev.event == GpioEvent::RISE) {
     incoming_bit_count = incoming_byte_count = incoming_byte = 0;
@@ -321,14 +332,19 @@ void ST7920Device::ui_widget() {
   call_count++;
   bool popout_begin = false;
 
+  // The screen, under one row for each checkbox
+  constexpr int option_rows = 3;
   auto size = ImGui::GetContentRegionAvail();
-  size.y = ((size.x / (width / (float)height)) * !render_popout) + 60;
+  size.y = ((size.x / (width / (float)height)) * !render_popout) + option_rows * ImGui::GetFrameHeightWithSpacing() + 14;
 
   if (ImGui::BeginChild("ST7920Device", size)) {
     ImGui::GetCurrentWindow()->ScrollMax.y = 1.0f; // disable window scroll
     if (ImGui::Checkbox("Integer Scaling", &render_integer_scaling))
       renderer::imgui_sharp_bilinear::set_texture_filter(texture_id, render_integer_scaling);
     ImGui::Checkbox("Popout", &render_popout);
+    // Marlin toggles the clock and data pins for every bit, as on real hardware. Much slower.
+    bool bit_level = SoftSpiBytes::bit_level;
+    if (ImGui::Checkbox("Bit-level SPI", &bit_level)) SoftSpiBytes::bit_level = bit_level;
 
     if (render_popout) {
       const imgui_custom::constraint_t constraint { width + imgui_custom::hfeat, height + imgui_custom::vfeat, (width) / (float)(height) };
