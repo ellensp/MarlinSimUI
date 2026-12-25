@@ -201,6 +201,25 @@ void VirtualPrinter::build() {
     root->add_component<EndStop>("Endstop(Arm A Max)", X_MAX_PIN, !X_MAX_ENDSTOP_HIT_STATE, [=](){ return kinematics->arm_angles().x >= arm_stop.x; });
     root->add_component<EndStop>("Endstop(Arm B Max)", Y_MAX_PIN, !Y_MAX_ENDSTOP_HIT_STATE, [=](){ return kinematics->arm_angles().y >= arm_stop.y; });
     root->add_component<EndStop>("Endstop(Arm C Max)", Z_MAX_PIN, !Z_MAX_ENDSTOP_HIT_STATE, [=](){ return kinematics->arm_angles().z >= arm_stop.z; });
+  #elif ENABLED(AXEL_TPARA)
+    // Each joint has a switch where it is with the tool at Marlin's home position, on the side its HOME_DIR says
+    auto kinematics = root->add_component<TparaKinematicSystem>("TPARA Kinematic System", on_kinematic_update);
+    const glm::vec3 joint_stop = TparaKinematicSystem::home_joints();
+    #if X_HOME_DIR < 0
+      root->add_component<EndStop>("Endstop(Base Min)", X_MIN_PIN, !X_MIN_ENDSTOP_HIT_STATE, [=](){ return kinematics->joints().x <= joint_stop.x; });
+    #else
+      root->add_component<EndStop>("Endstop(Base Max)", X_MAX_PIN, !X_MAX_ENDSTOP_HIT_STATE, [=](){ return kinematics->joints().x >= joint_stop.x; });
+    #endif
+    #if Y_HOME_DIR < 0
+      root->add_component<EndStop>("Endstop(Shoulder Min)", Y_MIN_PIN, !Y_MIN_ENDSTOP_HIT_STATE, [=](){ return kinematics->joints().y <= joint_stop.y; });
+    #else
+      root->add_component<EndStop>("Endstop(Shoulder Max)", Y_MAX_PIN, !Y_MAX_ENDSTOP_HIT_STATE, [=](){ return kinematics->joints().y >= joint_stop.y; });
+    #endif
+    #if Z_HOME_DIR < 0
+      root->add_component<EndStop>("Endstop(Elbow Min)", Z_MIN_PIN, !Z_MIN_ENDSTOP_HIT_STATE, [=](){ return kinematics->joints().z <= joint_stop.z; });
+    #else
+      root->add_component<EndStop>("Endstop(Elbow Max)", Z_MAX_PIN, !Z_MAX_ENDSTOP_HIT_STATE, [=](){ return kinematics->joints().z >= joint_stop.z; });
+    #endif
   #elif ENABLED(SCARA)
     // Marlin homes the joints (degrees) and then sets them to SCARA_HOME_THETA / SCARA_HOME_PSI,
     // so the X (shoulder) and Y (elbow) endstops sit at those stepper angles.

@@ -88,7 +88,7 @@ static void print_usage(const char* argv0) {
   printf("  --no-audio          Disable audio/buzzer emulation\n");
   printf("  --bit-level-spi     Toggle the display's clock and data pins for every bit, as on real hardware\n");
   printf("                      (also MARLIN_SIM_BIT_LEVEL_SPI=1). Default: the display takes whole bytes, much faster\n");
-  printf("  --machine <type>    Printer model in the Viewport: bedslinger, cube, delta, rotarydelta, scara, belt, toolchanger, plotter, polargraph, polar\n");
+  printf("  --machine <type>    Printer model in the Viewport: bedslinger, cube, delta, rotarydelta, scara, tpara, belt, toolchanger, plotter, polargraph, polar\n");
   printf("                      (default: from the Marlin configuration; DELTA, SCARA, BELTPRINTER, POLARGRAPH, POLAR and plotter builds allow only their own)\n");
   printf("  --belt-angle <deg>  Belt printer gantry tilt from the belt, 1-89 (default %g)\n", MachineModel::belt_default_tilt);
   printf("  --bed-mount <type>  Toolchanger bed support: rods (Z rods and screws) or pillar (one central pillar and threaded rod)\n");
@@ -149,11 +149,11 @@ static bool parse_command_line(int argc, char** argv, CommandLineOptions& option
     }
     else if (strcmp(arg, "--machine") == 0) {
       if (i + 1 >= argc || (machine_type_option = machine_type_from_name(argv[++i])) == MACHINE_TYPE_COUNT) {
-        fprintf(stderr, "--machine requires one of: bedslinger, cube, delta, rotarydelta, scara, belt, toolchanger, plotter, polargraph, polar\n");
+        fprintf(stderr, "--machine requires one of: bedslinger, cube, delta, rotarydelta, scara, tpara, belt, toolchanger, plotter, polargraph, polar\n");
         return false;
       }
       if (!MachineModel::is_available(machine_type_option)) {
-        fprintf(stderr, "--machine %s: not available for this build's kinematics (DELTA builds show only 'delta', ROTARY_DELTA builds only 'rotarydelta', SCARA builds only 'scara', BELTPRINTER builds only 'belt', switching-toolhead builds only 'toolchanger', POLARGRAPH builds only 'polargraph', POLAR builds only 'polar', pen plotter builds only 'plotter')\n", argv[i]);
+        fprintf(stderr, "--machine %s: not available for this build's kinematics (DELTA builds show only 'delta', ROTARY_DELTA builds only 'rotarydelta', SCARA builds only 'scara', AXEL_TPARA builds only 'tpara', BELTPRINTER builds only 'belt', switching-toolhead builds only 'toolchanger', POLARGRAPH builds only 'polargraph', POLAR builds only 'polar', pen plotter builds only 'plotter')\n", argv[i]);
         return false;
       }
     }

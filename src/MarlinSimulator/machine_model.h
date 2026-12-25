@@ -19,7 +19,7 @@
 #include "renderer/renderer.h"
 
 // Simple-geometry models size themselves from the Marlin config.
-enum MachineType : uint8_t { MACHINE_BEDSLINGER, MACHINE_CUBE, MACHINE_DELTA, MACHINE_SCARA, MACHINE_BELT, MACHINE_TOOLCHANGER, MACHINE_PLOTTER, MACHINE_POLARGRAPH, MACHINE_POLAR, MACHINE_ROTARY_DELTA, MACHINE_TYPE_COUNT };
+enum MachineType : uint8_t { MACHINE_BEDSLINGER, MACHINE_CUBE, MACHINE_DELTA, MACHINE_SCARA, MACHINE_BELT, MACHINE_TOOLCHANGER, MACHINE_PLOTTER, MACHINE_POLARGRAPH, MACHINE_POLAR, MACHINE_ROTARY_DELTA, MACHINE_TPARA, MACHINE_TYPE_COUNT };
 
 // Placement of the moving parts for one frame
 struct MachinePose {
@@ -29,6 +29,7 @@ struct MachinePose {
   bool has_towers = false;    // Delta: 'towers' holds the simulated carriage heights
   glm::vec3 towers {};        // Delta: carriage heights (A, B, C) from the tower steppers
   glm::vec3 arms {};          // Rotary Delta: arm angles (A, B, C) in degrees above horizontal, from the arm steppers
+  glm::vec3 tpara_joints {};  // TPARA: base, shoulder and elbow-link angles (theta, phi, psi) in degrees, from the joint steppers
   glm::vec2 scara_angles {};  // SCARA: direction of the upper arm and of the forearm (degrees CCW from Marlin +X)
   glm::vec3 x2_world {};      // IDEX: origin of the X2 carriage (its X, the X1 nozzle's height and depth)
   float probe_raise = 0;      // Bed probe lift above its deployed position (BLTouch stowed)
@@ -97,7 +98,7 @@ class MachineModel {
 public:
   static const char* type_name(const MachineType type);
   static MachineType default_type();  // From the Marlin kinematics (DELTA, IS_CORE, ...)
-  static bool is_available(const MachineType type); // DELTA builds: Delta only. ROTARY_DELTA: Rotary Delta only. SCARA: SCARA only. BELTPRINTER: Belt only. any SWITCHING_TOOLHEAD option: Toolchanger only. POLARGRAPH, POLAR and plotters (plotter.h): their own only. Otherwise: Bedslinger and Cube.
+  static bool is_available(const MachineType type); // DELTA builds: Delta only. ROTARY_DELTA: Rotary Delta only. SCARA: SCARA only. AXEL_TPARA: TPARA only. BELTPRINTER: Belt only. any SWITCHING_TOOLHEAD option: Toolchanger only. POLARGRAPH, POLAR and plotters (plotter.h): their own only. Otherwise: Bedslinger and Cube.
   static DeltaGeometry default_delta();
   static ScaraGeometry default_scara();
   static RotaryDeltaGeometry default_rotary_delta();
@@ -216,6 +217,7 @@ private:
   void build_cube(const CubeLayout& layout);
   void build_delta();
   void build_scara();
+  void build_tpara();
   void build_rotary_delta();
   void build_belt();
   void build_plotter();

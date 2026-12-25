@@ -374,6 +374,7 @@ void Visualisation::create() {
   auto kin = virtual_printer.get_component<KinematicSystem>("Cartesian Kinematic System");
   if (kin == nullptr) kin = virtual_printer.get_component<KinematicSystem>("Delta Kinematic System");
   if (kin == nullptr) kin = virtual_printer.get_component<KinematicSystem>("SCARA Kinematic System");
+  if (kin == nullptr) kin = virtual_printer.get_component<KinematicSystem>("TPARA Kinematic System");
   if (kin == nullptr) kin = virtual_printer.get_component<KinematicSystem>("Polargraph Kinematic System");
   if (kin == nullptr) kin = virtual_printer.get_component<KinematicSystem>("Polar Kinematic System");
   if (kin == nullptr) kin = virtual_printer.get_component<KinematicSystem>("Rotary Delta Kinematic System");
@@ -485,6 +486,13 @@ void Visualisation::update() {
         const glm::vec2 joint = scara->joint_angles();
         pose.scara_angles = { joint.x, joint.x + joint.y };
       }
+    }
+  #endif
+  #if ENABLED(AXEL_TPARA)
+    if (machine.type == MACHINE_TPARA) {
+      // The base, upper arm and forearm point where their steppers say
+      if (auto arm = virtual_printer.get_component<TparaKinematicSystem>("TPARA Kinematic System"))
+        pose.tpara_joints = arm->joints();
     }
   #endif
   #if ENABLED(POLARGRAPH)

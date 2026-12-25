@@ -206,6 +206,15 @@ void KinematicSystem::serialize(agent::JsonWriter& writer) const {
     writer.end_object();
   }
 
+  if (has_arm_joints) {
+    writer.key("joints");
+    writer.begin_object();
+    writer.member("theta", arm_joints_deg.x);
+    writer.member("phi", arm_joints_deg.y);
+    writer.member("psi", arm_joints_deg.z);
+    writer.end_object();
+  }
+
   if (has_probe_tip) {
     writer.key("probe_tip");
     writer.begin_object();
@@ -1278,3 +1287,88 @@ void RotaryDeltaKinematicSystem::ui_widget() {
 }
 
 #endif // ROTARY_DELTA
+
+#if ENABLED(AXEL_TPARA)
+
+//
+// TPARA: the arm stands on the floor beside the bed, at -TPARA_OFFSET in Marlin's XY. Seen from the side
+// the upper arm rises from the shoulder at phi and the forearm runs back down from the elbow against the
+// direction of psi, so the wrist is at L1 cos(phi) - L2 cos(psi) out and L1 sin(phi) - L2 sin(psi) up
+// from the shoulder. The tool hangs from the wrist, TPARA_TCP_OFFSET out along the arm's direction and
+// down. See forward_kinematics and inverse_kinematics in Marlin's module/scara.cpp.
+//
+namespace tpara {
+  constexpr double L1 = TPARA_LINKAGE_1, L2 = TPARA_LINKAGE_2, shoulder_z = TPARA_SHOULDER_AXIS_HEIGHT;
+
+  // The tool is this far out from the wrist along the arm's direction, whatever the X and Y of the offset
+  static double tool_out() { return std::hypot(double(TPARA_TCP_OFFSET_X), double(TPARA_TCP_OFFSET_Y)); }
+}
+
+TparaKinematicSystem::TparaKinematicSystem(std::function<void(kinematic_state&)> on_kinematic_update) : KinematicSystem(on_kinematic_update) {
+  collect_steppers();
+  world_from_native = { X_BED_SIZE * 0.5f - (X_CENTER), Y_BED_SIZE * 0.5f - (Y_CENTER), 0 };
+  // Power up with each joint a different distance short of its endstop, so G28 moves every joint
+  hardware_offset.push_back(home_joints() - glm::vec3(X_HOME_DIR * 20, Y_HOME_DIR * 15, Z_HOME_DIR * 25));
+}
+
+glm::vec3 TparaKinematicSystem::home_joints() {
+  // Marlin's home position, less the workspace and tool offsets: the wrist, from the shoulder
+  const double x = double(X_HOME_POS) + double(TPARA_OFFSET_X), y = double(Y_HOME_POS) + double(TPARA_OFFSET_Y),
+               out = std::hypot(x, y) - tpara::tool_out(),
+               up = double(Z_HOME_POS) + double(TPARA_OFFSET_Z) - double(TPARA_TCP_OFFSET_Z) - tpara::shoulder_z,
+               rho2 = out * out + up * up,
+               cg = (tpara::L1 * tpara::L1 + tpara::L2 * tpara::L2 - rho2) / (2.0 * tpara::L1 * tpara::L2),
+               gamma = std::acos(glm::clamp(cg, -1.0, 1.0)),
+               phi = std::atan2(up, out) + std::atan2(tpara::L2 * std::sin(gamma), tpara::L1 - tpara::L2 * cg);
+  return { glm::degrees(std::atan2(y, x)), glm::degrees(phi), glm::degrees(phi + gamma) };
+}
+
+glm::vec3 TparaKinematicSystem::joints() const {
+  return hardware_offset[0] + state.effector_position[0].stepper_position;
+}
+
+glm::vec3 TparaKinematicSystem::tool_point(const glm::vec3 joints_deg) {
+  const double theta = glm::radians(double(joints_deg.x)), phi = glm::radians(double(joints_deg.y)), psi = glm::radians(double(joints_deg.z)),
+               out = tpara::L1 * std::cos(phi) - tpara::L2 * std::cos(psi) + tpara::tool_out(),
+               up = tpara::shoulder_z + tpara::L1 * std::sin(phi) - tpara::L2 * std::sin(psi) + double(TPARA_TCP_OFFSET_Z);
+  return { out * std::cos(theta) - double(TPARA_OFFSET_X), out * std::sin(theta) - double(TPARA_OFFSET_Y), up - double(TPARA_OFFSET_Z) };
+}
+
+void TparaKinematicSystem::kinematic_update() {
+  const glm::vec3 joint {
+    std::static_pointer_cast<StepperDriver>(steppers[AxisIndex::X])->steps() / steps_per_unit[0] * (((INVERT_X_DIR * 2) - 1) * -1.0),
+    std::static_pointer_cast<StepperDriver>(steppers[AxisIndex::Y])->steps() / steps_per_unit[1] * (((INVERT_Y_DIR * 2) - 1) * -1.0),
+    std::static_pointer_cast<StepperDriver>(steppers[AxisIndex::Z])->steps() / steps_per_unit[2] * (((INVERT_Z_DIR * 2) - 1) * -1.0)
+  };
+
+  collect_extruders();
+
+  has_arm_joints = true;
+  arm_joints_deg = hardware_offset[0] + joint;
+
+  const glm::vec3 tool = tool_point(arm_joints_deg) + world_from_native;
+
+  // Every hotend hangs from the level tool flange, at its offset from T0
+  for (size_t i = 0; i < effector_hotends; ++i)
+    state.effector_position[i] = {joint, glm::vec4(hotend_offset_mm(i) - hotend_offset_mm(0), 0.0f) + glm::vec4(tool, extruder[i]), extruder_color(i)};
+
+  state.position = state.effector_position[0].position;
+  notify_update();
+}
+
+void TparaKinematicSystem::ui_widget() {
+  static const char* const label[3] = { "Base (theta, deg)", "Shoulder (phi, deg)", "Elbow link (psi, deg)" };
+  for (int i = 0; i < 3; ++i) {
+    float value = hardware_offset[0][i] + state.effector_position[0].stepper_position[i];
+    if (ImGui::SliderFloat(label[i], &value, -360, 360)) {
+      hardware_offset[0][i] = value - state.effector_position[0].stepper_position[i];
+      kinematic_update();
+    }
+  }
+  ImGui::Text("Cartesian Position:");
+  ImGui::Text("x: %f", state.effector_position[0].position.x - world_from_native.x);
+  ImGui::Text("y: %f", state.effector_position[0].position.y - world_from_native.y);
+  ImGui::Text("z: %f", state.effector_position[0].position.z);
+}
+
+#endif // AXEL_TPARA

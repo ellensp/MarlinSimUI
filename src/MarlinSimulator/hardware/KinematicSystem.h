@@ -60,6 +60,10 @@ public:
   bool has_arms = false;
   glm::vec3 arm_angles_deg {};
 
+  // TPARA: the base, shoulder and elbow-motor angles in degrees (theta, phi, psi), as Marlin's scara.cpp names them
+  bool has_arm_joints = false;
+  glm::vec3 arm_joints_deg {};
+
   // Where the bed probe's tip is, when the kinematics know (SCARA, whose probe turns with the arm)
   bool has_probe_tip = false;
   glm::vec3 probe_tip {};
@@ -207,5 +211,27 @@ public:
 
     // Nozzle position (Marlin native XYZ) for the given arm angles
     static glm::vec3 forward_kinematics(const glm::vec3 angles_deg);
+  };
+#endif
+
+// TPARA (AXEL_TPARA): a parallelogram robot arm. The X stepper turns the base (theta), the Y stepper the
+// shoulder (phi, the upper arm above horizontal), and the Z stepper the elbow's parallelogram link (psi,
+// which is phi plus the angle between the arms). The tool flange stays level. Same geometry as Marlin's
+// module/scara.cpp, with the arm lengths and offsets of the configuration: this is the machine as built.
+#if ENABLED(AXEL_TPARA)
+  class TparaKinematicSystem : public KinematicSystem {
+  public:
+    TparaKinematicSystem(std::function<void(kinematic_state&)> on_kinematic_update);
+    virtual void ui_widget() override;
+    virtual void kinematic_update() override;
+
+    // Joint angles (theta, phi, psi) in degrees from the stepper positions
+    glm::vec3 joints() const;
+
+    // The joint angles with the tool at Marlin's home position, where the endstops are
+    static glm::vec3 home_joints();
+
+    // Tool point (Marlin native XYZ) for the given joint angles
+    static glm::vec3 tool_point(const glm::vec3 joints_deg);
   };
 #endif

@@ -449,6 +449,7 @@ MachineType machine_type_from_name(const char* name) {
   if (n == "cube" || n == "corexy")      return MACHINE_CUBE;
   if (n == "delta")                      return MACHINE_DELTA;
   if (n == "scara")                      return MACHINE_SCARA;
+  if (n == "tpara")                      return MACHINE_TPARA;
   if (n == "rotarydelta" || n == "rotary-delta") return MACHINE_ROTARY_DELTA;
   if (n == "belt" || n == "beltprinter") return MACHINE_BELT;
   if (n == "toolchanger" || n == "tools") return MACHINE_TOOLCHANGER;
@@ -464,6 +465,7 @@ const char* MachineModel::type_name(const MachineType type) {
     case MACHINE_CUBE:       return "Cube (Z-Bed)";
     case MACHINE_DELTA:      return "Delta";
     case MACHINE_SCARA:      return "SCARA";
+    case MACHINE_TPARA:      return "TPARA";
     case MACHINE_BELT:       return "Belt Printer";
     case MACHINE_TOOLCHANGER: return "Toolchanger";
     case MACHINE_PLOTTER:    return "Plotter";
@@ -484,6 +486,8 @@ bool MachineModel::is_available(const MachineType type) {
     return type == MACHINE_ROTARY_DELTA;
   #elif ENABLED(SCARA)
     return type == MACHINE_SCARA;
+  #elif ENABLED(AXEL_TPARA)
+    return type == MACHINE_TPARA;
   #elif ENABLED(BELTPRINTER)
     return type == MACHINE_BELT;
   #elif ENABLED(POLARGRAPH)
@@ -506,6 +510,8 @@ MachineType MachineModel::default_type() {
     return MACHINE_ROTARY_DELTA;
   #elif ENABLED(SCARA)
     return MACHINE_SCARA;
+  #elif ENABLED(AXEL_TPARA)
+    return MACHINE_TPARA;
   #elif ENABLED(BELTPRINTER)
     return MACHINE_BELT;
   #elif ENABLED(POLARGRAPH)
@@ -718,6 +724,7 @@ void MachineModel::build(const MachineType new_type, std::shared_ptr<renderer::S
     case MACHINE_TOOLCHANGER: build_cube(CubeLayout::for_type(MACHINE_TOOLCHANGER)); break;
     case MACHINE_DELTA: build_delta(); break;
     case MACHINE_SCARA: build_scara(); break;
+    case MACHINE_TPARA: build_tpara(); break;
     case MACHINE_ROTARY_DELTA: build_rotary_delta(); break;
     case MACHINE_BELT:  build_belt(); break;
     case MACHINE_PLOTTER:    build_plotter(); break;
@@ -1683,6 +1690,97 @@ void MachineModel::build_rotary_delta() {
   add_probe([=](const glm::vec2 q) { const float l = glm::length(q); return l > rim ? q * (rim / l) : q; }, joint_y - 5, joint_y + 5);
   add_hot_parts();
 }
+
+//
+// TPARA (AXEL_TPARA): a parallelogram robot arm standing beside a fixed bed
+//
+// Assembly, from the floor up:
+//   Base (fixed):   a round plate on the floor at -TPARA_OFFSET from Marlin's origin, and the bed.
+//   Turret (theta): a column on the base, up to the shoulder axis at TPARA_SHOULDER_AXIS_HEIGHT, with the
+//                   shoulder and elbow motors on either side of it.
+//   Upper arm:      from the shoulder, phi above horizontal, to the elbow.
+//   Forearm:        from the elbow back down to the wrist. The elbow motor sets its angle (psi) through
+//                   a link behind the upper arm, which is not drawn.
+//   Tool flange:    stays level. It reaches from the wrist out along the arm's direction and down by
+//                   TPARA_TCP_OFFSET to the tool point, where the hotends hang.
+//
+#if ENABLED(AXEL_TPARA)
+void MachineModel::build_tpara() {
+  constexpr float L1 = TPARA_LINKAGE_1, L2 = TPARA_LINKAGE_2, shoulder_y = TPARA_SHOULDER_AXIS_HEIGHT;
+  constexpr float arm_h = 14, arm_half = 9;                   // Arm bar: height, and half its width
+  constexpr float hub_r = 13;                                 // Joint cylinders
+  constexpr float column_r = 24;
+  const float tool_out = std::hypot(float(TPARA_TCP_OFFSET_X), float(TPARA_TCP_OFFSET_Y)),
+              tool_drop = -float(TPARA_TCP_OFFSET_Z);         // Wrist above the tool point
+  // The base axis on the simulator's bed (Marlin XY), and in GL
+  const glm::vec2 base { bed_x * 0.5f - float(X_CENTER) - float(TPARA_OFFSET_X), bed_y * 0.5f - float(Y_CENTER) - float(TPARA_OFFSET_Y) };
+  const glm::vec3 base3 { base.x, 0, -base.y }, up { 0, 1, 0 }, side { 0, 0, 1 };
+  const glm::vec3 shoulder = base3 + up * shoulder_y;
+
+  // Turning about the base axis by theta takes local +X (GL) toward Marlin +Y
+  auto turret = [=](const MachinePose& p) { return glm::angleAxis(glm::radians(p.tpara_joints.x), up); };
+  // In the turret's frame an arm at 'deg' above horizontal is local +X turned about local +Z
+  auto raised = [=](const float deg) { return glm::angleAxis(glm::radians(deg), side); };
+  auto elbow = [=](const MachinePose& p) { return shoulder + turret(p) * raised(p.tpara_joints.y) * glm::vec3(L1, 0, 0); };
+
+  // Base plate and bed
+  add_part([&](VertexBuffer& b) {
+    add_cylinder(b, base3 + glm::vec3(0, -12, 0), base3, 70, color::frame, 36);
+    add_box(b, {0, -12, -bed_y}, {bed_x, bed_top, 0}, color::bed);
+  });
+
+  // Turret: the column, a yoke at the shoulder axis, and the two motors
+  add_part([&](VertexBuffer& b) {
+    add_cylinder(b, {0, 0, 0}, {0, shoulder_y - 30, 0}, column_r, color::dark, 24);
+    add_box(b, {-column_r, shoulder_y - 30, -arm_half - 6}, {column_r, shoulder_y + 20, -arm_half - 1}, color::frame);
+    add_box(b, {-column_r, shoulder_y - 30, arm_half + 1}, {column_r, shoulder_y + 20, arm_half + 6}, color::frame);
+    add_motor(b, {0, shoulder_y, -arm_half - 6 - nema17 * 0.5f});
+    add_motor(b, {0, shoulder_y, arm_half + 6 + nema17 * 0.5f});
+    add_cylinder(b, {0, shoulder_y, -arm_half - 6}, {0, shoulder_y, arm_half + 6}, 4, color::rod, 12);
+  }, [=](renderer::Mesh& m, const MachinePose& p) {
+    m.m_position = base3;
+    m.m_rotation = turret(p);
+  });
+
+  // An arm bar along local +X between two joint cylinders (along local Z)
+  auto add_bar = [=](VertexBuffer& b, const float length) {
+    add_box(b, {0, -arm_h * 0.5f, -arm_half}, {length, arm_h * 0.5f, arm_half}, color::printed);
+    for (const float x : { 0.0f, length })
+      add_cylinder(b, {x, 0, -arm_half - 1}, {x, 0, arm_half + 1}, hub_r, color::printed, 20);
+  };
+
+  // Upper arm, from the shoulder
+  add_part([&](VertexBuffer& b) { add_bar(b, L1); },
+    [=](renderer::Mesh& m, const MachinePose& p) {
+      m.m_position = shoulder;
+      m.m_rotation = turret(p) * raised(p.tpara_joints.y);
+    }, false);
+
+  // Forearm, from the elbow back against the direction of psi
+  add_part([&](VertexBuffer& b) { add_bar(b, L2); },
+    [=](renderer::Mesh& m, const MachinePose& p) {
+      m.m_position = elbow(p);
+      m.m_rotation = turret(p) * raised(p.tpara_joints.z + 180.0f);
+    }, false);
+
+  // Tool flange: built around the tool point, with the wrist tool_out behind it and tool_drop above
+  add_part([&](VertexBuffer& b) {
+    constexpr float post_r = 5;
+    add_cylinder(b, {-tool_out, tool_drop, -arm_half - 4}, {-tool_out, tool_drop, arm_half + 4}, hub_r - 4, color::rod, 16);
+    add_box(b, {-tool_out, tool_drop - 5, -post_r}, {post_r, tool_drop + 5, post_r}, color::frame);
+    add_box(b, {-post_r, 30, -post_r}, {post_r, tool_drop + 5, post_r}, color::frame);
+    add_cold_ends(b);
+  }, [=](renderer::Mesh& m, const MachinePose& p) {
+    m.m_position = p.nozzle_world;
+    m.m_rotation = turret(p);
+  }, false);
+  // The probe mounts to the flange's post
+  add_probe([](const glm::vec2 q) { const float l = glm::length(q); return l > 5 ? q * (5 / l) : q; }, 30, 40);
+  add_hot_parts();
+}
+#else
+  void MachineModel::build_tpara() {}
+#endif
 
 //
 // SCARA: one arm over a Z bed, on a frame of just a back and a bottom.
