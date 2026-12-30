@@ -8,6 +8,7 @@
 #include "hardware/Heater.h"
 #include "hardware/print_bed.h"
 #include "hardware/bed_probe.h"
+#include "hardware/BDPressure.h"
 #include "hardware/ST7796Device.h"
 #include "hardware/HD44780Device.h"
 #include "hardware/ST7920Device.h"
@@ -29,6 +30,9 @@
 #include "agent/json.h"
 
 #include <src/inc/MarlinConfig.h>
+#if ALL(BD_PRESSURE, LIN_ADVANCE)
+  #include <src/module/planner.h> // planner.get_advance_k(): the K a bd_pressure PA result is made from
+#endif
 #include "plotter.h"
 #if EXTRUDERS > 1
   #include <src/module/motion.h> // motion.extruder: the active tool
@@ -411,17 +415,30 @@ void VirtualPrinter::build() {
   auto print_bed = root->add_component<PrintBed>("Print Bed", glm::vec2{X_BED_SIZE, Y_BED_SIZE});
 
   #if HAS_BED_PROBE
+    #ifdef Z_MIN_PROBE_USES_Z_MIN_ENDSTOP_PIN
+      #define SIM_PROBE_PIN Z_MIN_PIN
+    #else
+      #define SIM_PROBE_PIN Z_MIN_PROBE_PIN
+    #endif
+  #else
+    #define SIM_PROBE_PIN -1
+  #endif
+
+  #if ENABLED(BD_PRESSURE)
+    // Marlin's BD_PRESSURE: a strain gauge on the hotend. With NOZZLE_AS_PROBE its endstop output
+    // is the probe. Otherwise the output is not connected and it only serves Pressure Advance calibration.
+    root->add_component<BDPressure>("BD Pressure", BD_PRESSURE_I2C_SDA_PIN, BD_PRESSURE_I2C_SCL_PIN, TERN(NOZZLE_AS_PROBE, SIM_PROBE_PIN, -1),
+      kinematics->state.effector_position[0].position, *print_bed,
+      []() -> double { return TERN0(LIN_ADVANCE, planner.get_advance_k()); });
+  #endif
+
+  #if HAS_BED_PROBE && !ALL(BD_PRESSURE, NOZZLE_AS_PROBE)
     #if ENABLED(BLTOUCH)
       root->add_component<BLTouchProbe>("BLTouch", servo_pin_lookup[Z_PROBE_SERVO_NR],
     #else
       root->add_component<BedProbe>("Probe",
     #endif
-    #ifdef Z_MIN_PROBE_USES_Z_MIN_ENDSTOP_PIN
-      Z_MIN_PIN
-    #else
-      Z_MIN_PROBE_PIN
-    #endif
-    , glm::vec3 NOZZLE_TO_PROBE_OFFSET, kinematics->state.effector_position[0].position, *print_bed);
+    SIM_PROBE_PIN, glm::vec3 NOZZLE_TO_PROBE_OFFSET, kinematics->state.effector_position[0].position, *print_bed);
   #endif
 
   #if HOTENDS
