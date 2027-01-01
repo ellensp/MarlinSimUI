@@ -361,6 +361,7 @@ void SDCard::onByteReceived(uint8_t _byte) {
   switch (cmd) {
     case CMD0:
     case CMD8:
+    case CMD9:  //read CSD
     case CMD55:
     case CMD58:
     case CMD17: //read block
@@ -410,6 +411,29 @@ void SDCard::onRequestedDataReceived(uint8_t token, uint8_t* _data, size_t count
         setResponse(buf, 4);
       }
       break;
+    case CMD9: { // read CSD: the card's size, from the size of the image
+      // A version 1 CSD (this is a standard capacity card): blocks = (C_SIZE + 1) << (C_SIZE_MULT + READ_BL_LEN - 7)
+      uint64_t blocks = 0;
+      if (fp && fseek(fp, 0, SEEK_END) == 0) { const long bytes = ftell(fp); if (bytes > 0) blocks = uint64_t(bytes) / 512; }
+      uint8_t read_bl_len = 9;                      // 512 byte blocks, up to 1 GB. Then 1024 (2 GB), 2048 (4 GB).
+      while (read_bl_len < 11 && (blocks >> (read_bl_len + 7 - 7)) > 4096) ++read_bl_len;
+      const uint8_t c_size_mult = 7;
+      uint32_t c_size = uint32_t(blocks >> (c_size_mult + read_bl_len - 7));
+      c_size = c_size ? std::min<uint32_t>(c_size, 4096) - 1 : 0;
+      buf[0] = R1_READY_STATE;
+      buf[1] = DATA_START_BLOCK;
+      uint8_t * const csd = buf + 2;
+      memset(csd, 0, 16);
+      csd[5] = read_bl_len;                         // CCC (low bits) | READ_BL_LEN
+      csd[6] = (c_size >> 10) & 0x03;               // C_SIZE [11:10]
+      csd[7] = (c_size >> 2) & 0xFF;                // C_SIZE [9:2]
+      csd[8] = (c_size & 0x03) << 6;                // C_SIZE [1:0]
+      csd[9] = (c_size_mult >> 1) & 0x03;           // C_SIZE_MULT [2:1]
+      csd[10] = (c_size_mult & 0x01) << 7;          // C_SIZE_MULT [0]
+      buf[16 + 2] = buf[16 + 3] = 0;                // crc
+      setResponse(buf, 16 + 4);
+      break;
+    }
     case CMD58:
       buf[0] = R1_READY_STATE;
       memset(buf+1, 0xC0, 3);
