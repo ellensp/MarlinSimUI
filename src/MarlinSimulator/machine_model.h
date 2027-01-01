@@ -37,6 +37,8 @@ struct MachinePose {
   glm::quat bed_turn { 1, 0, 0, 0 };  // How the bed and everything on it are turned (before bed_offset): a hanging plotter's paper
                                       // stands against the wall, and a polar machine's table turns
   float pen_height = 0;       // Plotters: pen tip above the paper (mm)
+  int pen_held = 0;           // Pen changer: the pen on the carriage, or -1
+  uint32_t pen_docked = 0;    // Pen changer: a bit for each occupied holder
   glm::vec2 motors[2] {};     // Hanging plotter: the left and right motors on the wall (world XY)
   glm::vec2 weight_drop {};   // Hanging plotter: how far each counterweight hangs below its motor (mm)
 
@@ -174,6 +176,7 @@ public:
   // tint.rgb blended in by tint.a, plus a 'glow' brightness for the active hotend.
   // dim: 1 normal, 0.5 half as bright (the dark phase of a thermal fault blink)
   void set_pen_color(const glm::vec3 color) { pen_tint = glm::vec4(color, 1.0f); }
+  void set_dock_color(const int i, const glm::vec3 color) { dock_tint[i] = glm::vec4(color, 1.0f); }
   void set_hotend_look(const int h, const glm::vec4 tint, const float glow, const float dim=1);
 
   // World-space bounds of the machine at rest, for camera framing
@@ -224,6 +227,8 @@ private:
   void build_polargraph();
   void build_polar();
   void add_pen_head(const float grip, const bool plate);   // Pen, holder and lift, 'grip' above the paper. plate: mounted on a carriage plate behind it
+  void add_changer_head(const float grip);                 // Pen changer: the latch on the carriage, and the tool it holds
+  void add_pen_dock(const float grip);                     // Pen changer: the rail and the pens waiting on it
 
   std::vector<Part> parts;
   std::shared_ptr<renderer::ShaderProgram> program;
@@ -240,6 +245,8 @@ private:
   glm::vec3 laser_layout {};                // live_laser_offset() when the parts were built
   renderer::mesh_id_t laser_part = 0;       // The laser accessory body
   glm::vec4 pen_tint {};                    // The pen's ink color
+  glm::vec4 dock_tint[16] {};               // Pen changer: the color of each docked pen
+  glm::quat dock_turn { 1, 0, 0, 0 };       // Pen changer: turns the gantry and head so the carriage faces the dock
   std::vector<renderer::mesh_id_t> hot_parts;  // Heater blocks + nozzles
   int tool_pending = -1;                    // Toolchanger (magnetic): the tool whose pickup slide is under way: not yet on the carriage
   bool tool_seated = false;                 // Toolchanger: the carriage is mated with the dock of the tool it holds

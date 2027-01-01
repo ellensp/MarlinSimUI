@@ -507,6 +507,9 @@ void Visualisation::update() {
     const Pen::Look pen = Pen::look();
     pose.pen_height = pen.height;
     machine.set_pen_color(pen.color);
+    pose.pen_held = pen.held;
+    pose.pen_docked = pen.docked;
+    for (int i = 0; i < 16; ++i) machine.set_dock_color(i, pen.colors[i]);
   }
   #if ENABLED(ROTARY_DELTA)
     if (machine.type == MACHINE_ROTARY_DELTA) {
