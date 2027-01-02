@@ -2205,11 +2205,20 @@ namespace pen_parts {
   // Turned with the paper where that is a wall. (A polar table turns under the pen.)
   static glm::quat turn(const MachinePose& p, const MachineType type) { return type == MACHINE_POLARGRAPH ? p.bed_turn : glm::quat(1, 0, 0, 0); }
 
-  static void add_pen(VertexBuffer& b) {
+  // Pen changer. Along the dock direction (+Z here) from the pen's axis: the latch, slider, spring and servo are all at
+  // negative Z, behind the pen, so the carriage can come up to a docked pen and between its neighbors.
+  constexpr float changer_len = 90, tool_r = 6.8f, tool_h = 16;  // Short pens, each in its own holder
+  constexpr float slider_z = -13;                                // Front of the lift slider
+
+  static void add_pen(VertexBuffer& b, const float len=pen_len) {
     add_cylinder(b, {0, 0, 0}, {0, 3, 0}, 0.8f, color::dark, 10);
     add_cylinder(b, {0, 3, 0}, {0, 9, 0}, 2.2f, color::dark, 12);
     add_cylinder(b, {0, 9, 0}, {0, 16, 0}, 3.8f, color::dark, 16);
-    add_cylinder(b, {0, 16, 0}, {0, pen_len, 0}, pen_r, color::rod, 20);
+    add_cylinder(b, {0, 16, 0}, {0, len, 0}, pen_r, color::rod, 20);
+  }
+
+  static void add_tool_holder(VertexBuffer& b, const float grip) {
+    add_cylinder(b, {0, grip, 0}, {0, grip + tool_h, 0}, tool_r, color::dark, 24);
   }
 }
 
@@ -2219,6 +2228,8 @@ void MachineModel::add_pen_head(const float grip, const bool plate) {
   const MachineType t = type;
   const float grip_top = grip + grip_h, tab = grip_top + 3;                     // The tab's underside, with the pen down
   const float travel = lift == Pen::Z_AXIS ? std::min(bed_z, 100.0f) : 0.0f;    // A Z axis lifts it this far
+
+  if (Pen::docking().count) return add_changer_head(grip);
 
   auto fixed = [t](renderer::Mesh& m, const MachinePose& p) { m.m_position = p.nozzle_world; m.m_rotation = turn(p, t); };
   auto lifted = [t](renderer::Mesh& m, const MachinePose& p) { m.m_rotation = turn(p, t); m.m_position = p.nozzle_world + m.m_rotation * glm::vec3(0, p.pen_height, 0); };
@@ -2279,6 +2290,91 @@ void MachineModel::add_pen_head(const float grip, const bool plate) {
 }
 
 //
+// A pen changer's carriage. The pen is a tool with its own holder, and only the latch reaches under and over that
+// holder. The rest is behind it: carriage plate, then the slider with its return spring, and the servo beside it.
+//
+void MachineModel::add_changer_head(const float grip) {
+  using namespace pen_parts;
+  const MachineType t = type;
+  const glm::quat face = dock_turn;
+  const float tab = grip + 31;                    // Where the servo horn lifts the slider, with the pen down
+
+  auto fixed = [t, face](renderer::Mesh& m, const MachinePose& p) { m.m_position = p.nozzle_world; m.m_rotation = face * turn(p, t); };
+  auto lifted = [t, face](renderer::Mesh& m, const MachinePose& p) { m.m_rotation = face * turn(p, t); m.m_position = p.nozzle_world + m.m_rotation * glm::vec3(0, p.pen_height, 0); };
+
+  // Fixed to the carriage: the plate, the servo, and the spring's post
+  add_part([&](VertexBuffer& b) {
+    add_box(b, {-16, grip - 8, beam_z}, {34, tab + 12, plate_z}, color::printed);
+    add_box(b, {12, tab - 9, plate_z}, {32, tab + 3, -10}, color::servo);
+    add_cylinder(b, {lift_x, tab - 3, -10}, {lift_x, tab - 3, -8.5f}, 3, color::rod, 12);
+    add_box(b, {-14, tab + 2, plate_z}, {-8, tab + 7, -14}, color::printed);
+  }, fixed, false);
+
+  // The slider: the tongue goes under the tool's holder, the hook over it, and the tab rests on the horn
+  add_part([&](VertexBuffer& b) {
+    add_box(b, {-6, grip - 4, plate_z}, {6, tab + 4, slider_z}, color::heater);
+    add_box(b, {-4, grip - 4, slider_z}, {4, grip, -tool_r - 0.2f}, color::heater);   // Stops at the holder, which it slides past when raised
+    add_box(b, {-4, grip + tool_h, slider_z}, {4, grip + tool_h + 3, -4}, color::heater);
+    add_box(b, {-6, tab, slider_z}, {8, tab + 4, -8}, color::heater);
+    add_box(b, {-12, grip, plate_z}, {-6, grip + 4, -14}, color::heater);       // Spring's lower end
+    add_cylinder(b, {-10, grip + 4, -15.5f}, {-10, tab + 2, -15.5f}, 2, color::rod, 12);
+  }, lifted, false);
+
+  // The horn, tip under the tab
+  add_part([&](VertexBuffer& b) {
+    add_box(b, {-horn_len, 0, -0.5f}, {0, 3, 0.5f}, color::dark);
+    add_cylinder(b, {0, 1.5f, -0.5f}, {0, 1.5f, 0.5f}, 3.5f, color::dark, 16);
+  }, [t, face, tab](renderer::Mesh& m, const MachinePose& p) {
+    const glm::quat q = face * turn(p, t);
+    m.m_position = p.nozzle_world + q * glm::vec3(lift_x, tab - 3, -8.5f);
+    m.m_rotation = q * glm::angleAxis(-std::asin(glm::clamp(p.pen_height / horn_len, -1.0f, 1.0f)), glm::vec3(0, 0, 1));
+  }, false);
+
+  // The tool being carried: its holder, and the pen in the color of its ink
+  auto carried = [this, lifted](renderer::Mesh& m, const MachinePose& p) { lifted(m, p); m.m_visible = visible && p.pen_held >= 0; };
+  add_part([grip](VertexBuffer& b) { add_tool_holder(b, grip); }, carried, false);
+  const auto pen = add_part([](VertexBuffer& b) { add_pen(b, changer_len); }, carried, false);
+  renderer::get_mesh_by_id(pen)->m_shader_instance->set_uniform("u_tint", &pen_tint);
+}
+
+//
+// A pen changer's dock: a shelf beyond the holders, on posts at its ends, and a pen standing in each occupied one
+//
+void MachineModel::add_pen_dock(const float grip) {
+  using namespace pen_parts;
+  const Pen::Dock dock = Pen::docking();
+  if (!dock.count) return;
+  const int row = 1 - dock.axis;
+  float lo = dock.slot[0], hi = dock.slot[0];
+  for (size_t i = 1; i < dock.count; ++i) { lo = std::min(lo, dock.slot[i]); hi = std::max(hi, dock.slot[i]); }
+
+  // Marlin XY of a point 'along' the row, 'out' beyond the holders, at height h
+  auto at = [dock, row](const float along, const float out, const float h) {
+    glm::vec2 p;
+    p[row] = along;
+    p[dock.axis] = dock.pos - dock.away * out;
+    return glm::vec3(p.x, h, -p.y);
+  };
+  add_part([&](VertexBuffer& b) {
+    auto box = [&b](const glm::vec3 a, const glm::vec3 c, const auto color) { add_box(b, glm::min(a, c), glm::max(a, c), color); };
+    box(at(lo - 16, 9, grip + 6), at(hi + 16, 15, grip + 12), color::frame);          // The rail
+    box(at(lo - 16, 9, -1), at(lo - 10, 15, grip + 6), color::frame);
+    box(at(hi + 10, 9, -1), at(hi + 16, 15, grip + 6), color::frame);
+    for (size_t i = 0; i < dock.count; ++i)
+      box(at(dock.slot[i] - 2.5f, 5, grip + 7), at(dock.slot[i] + 2.5f, 9, grip + 11), color::printed);  // The hooks
+  });
+
+  for (size_t i = 0; i < dock.count; ++i) {
+    const glm::vec3 place = at(dock.slot[i], 0, 0);     // Where the carriage latches it
+    const auto id = add_part([](VertexBuffer& b) { add_pen(b, changer_len); },
+      [this, place, i](renderer::Mesh& m, const MachinePose& p) { m.m_position = place; m.m_visible = visible && (p.pen_docked & (1u << i)); });
+    renderer::get_mesh_by_id(id)->m_shader_instance->set_uniform("u_tint", &dock_tint[i]);
+    add_part([grip](VertexBuffer& b) { add_tool_holder(b, grip); },
+      [this, place, i](renderer::Mesh& m, const MachinePose& p) { m.m_position = place; m.m_visible = visible && (p.pen_docked & (1u << i)); });
+  }
+}
+
+//
 // Plotter: a pen over a table. The gantry beam rides Y on two rails beside the paper and carries the pen along X.
 //
 //   Table (fixed):  a board, the two Y rails on it, and the Y motor behind the left rail (Core: both XY motors, at the back corners)
@@ -2291,16 +2387,37 @@ void MachineModel::build_plotter() {
   constexpr float board_top = -1, rail_top = board_top + w;               // The paper lies on the board with its top at 0
   constexpr float block_h = 10, block_half = 28;                          // Gantry end blocks
   constexpr float beam_lo = rail_top + block_h, beam_hi = beam_lo + 30;
-  const float x0 = std::min(0.0f, float(X_MIN_POS)), x1 = std::max(bed_x, float(X_MAX_POS)),
-              y0 = std::min(0.0f, float(Y_MIN_POS)), y1 = std::max(bed_y, float(Y_MAX_POS));
+
+  // A pen changer's carriage faces its dock, whichever side that is on, so the beam and the motors are on the far side
+  // and never cross the docked pens. The frame is laid out with the dock at the front, then turned about the paper.
+  const Pen::Dock dock = Pen::docking();
+  const float degrees = !dock.count ? 0.0f : dock.axis ? (dock.away > 0 ? 0.0f : 180.0f) : (dock.away > 0 ? -90.0f : 90.0f);
+  const glm::quat q = glm::angleAxis(glm::radians(degrees), glm::vec3(0, 1, 0));
+  const glm::vec3 c { bed_x * 0.5f, 0, -bed_y * 0.5f };
+  dock_turn = q;
+
+  // The travel and the paper, in the frame's own coordinates
+  const glm::vec3 lo = glm::inverse(q) * (glm::vec3(std::min(0.0f, float(X_MIN_POS)), 0, -std::max(bed_y, float(Y_MAX_POS))) - c) + c,
+                  hi = glm::inverse(q) * (glm::vec3(std::max(bed_x, float(X_MAX_POS)), 0, -std::min(0.0f, float(Y_MIN_POS))) - c) + c;
+  const float x0 = std::min(lo.x, hi.x), x1 = std::max(lo.x, hi.x),
+              y0 = -std::max(lo.z, hi.z), y1 = -std::min(lo.z, hi.z);
+
+  // Turn a finished part's vertices into place
+  auto placed = [q, c](Geometry geometry) -> Geometry {
+    return [q, c, geometry](VertexBuffer& b) {
+      geometry(b);
+      for (auto& v : b.data()) { v.position = q * (v.position - c) + c; v.normal = q * v.normal; }
+    };
+  };
   const float rail[2] = { x0 - rail_x, x1 + rail_x };
   const float beam_mid = beam_z - w * 0.5f;                               // The beam, behind the pen
   const float front = -y0 - beam_z + 10, back = -y1 + beam_mid - block_half - 6;
   const bool core = ENABLED(IS_CORE);
 
-  bounds_min = { rail[0], 0, back }; bounds_max = { rail[1], beam_hi, front };
+  const glm::vec3 corner_a = q * (glm::vec3(rail[0], 0, back) - c) + c, corner_b = q * (glm::vec3(rail[1], beam_hi, front) - c) + c;
+  bounds_min = glm::min(corner_a, corner_b); bounds_max = glm::max(corner_a, corner_b);
 
-  add_part([&](VertexBuffer& b) {
+  add_part(placed([&](VertexBuffer& b) {
     add_box(b, {rail[0] - 30, board_top - 14, back - nema17 - 14}, {rail[1] + 30, board_top, front + 10}, color::wood);
     for (int s = 0; s < 2; ++s) {
       add_box(b, {rail[s] - w * 0.5f, board_top, back}, {rail[s] + w * 0.5f, rail_top, front}, color::frame);
@@ -2308,9 +2425,9 @@ void MachineModel::build_plotter() {
       add_motor(b, {rail[s], board_top + nema17 * 0.5f, back - nema17 * 0.5f - 4});
       add_box(b, {rail[s] - nema17 * 0.5f, board_top, back - 4}, {rail[s] + nema17 * 0.5f, board_top + nema17, back}, color::printed);
     }
-  });
+  }));
 
-  add_part([&](VertexBuffer& b) {
+  add_part(placed([&](VertexBuffer& b) {
     for (const float x : rail)
       add_box(b, {x - w * 0.5f - 4, rail_top - 12, beam_mid - block_half}, {x + w * 0.5f + 4, beam_lo, beam_mid + block_half}, color::printed);
     add_box(b, {rail[0] - w * 0.5f, beam_lo, beam_mid - w * 0.5f}, {rail[1] + w * 0.5f, beam_hi, beam_mid + w * 0.5f}, color::frame);
@@ -2318,9 +2435,14 @@ void MachineModel::build_plotter() {
       add_motor(b, {rail[0], beam_hi + 4 + nema17 * 0.5f, beam_mid});
       add_box(b, {rail[0] - nema17 * 0.5f, beam_hi, beam_mid - nema17 * 0.5f}, {rail[0] + nema17 * 0.5f, beam_hi + 4, beam_mid + nema17 * 0.5f}, color::printed);
     }
-  }, [](renderer::Mesh& m, const MachinePose& p) { move_to(m, {0, 0, p.nozzle_world.z}); });
+  }), [q, c](renderer::Mesh& m, const MachinePose& p) {
+    const glm::vec3 at = glm::inverse(q) * (p.nozzle_world - c) + c;          // The carriage, in the frame
+    move_to(m, q * glm::vec3(0, 0, at.z));
+  });
 
   add_pen_head(beam_lo + 4, true);
+
+  add_pen_dock(beam_lo + 4);
 }
 
 //

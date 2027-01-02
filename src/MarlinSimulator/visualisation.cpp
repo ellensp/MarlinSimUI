@@ -507,6 +507,9 @@ void Visualisation::update() {
     const Pen::Look pen = Pen::look();
     pose.pen_height = pen.height;
     machine.set_pen_color(pen.color);
+    pose.pen_held = pen.held;
+    pose.pen_docked = pen.docked;
+    for (int i = 0; i < 16; ++i) machine.set_dock_color(i, pen.colors[i]);
   }
   #if ENABLED(ROTARY_DELTA)
     if (machine.type == MACHINE_ROTARY_DELTA) {
@@ -866,7 +869,7 @@ void Visualisation::update_heat_tint(const bool gradient_enabled) {
   bed_tint = {};
   #if HAS_HEATED_BED
     if (bed_heater && !gradient_enabled)
-      bed_tint = heat_tint(bed_heater->hotend_temperature, thermalManager.temp_bed.target, 60, bed_ramp);
+      bed_tint = heat_tint(bed_heater->hotend_temperature, thermalManager.degTargetBed(), 60, bed_ramp);
   #else
     UNUSED(gradient_enabled);
   #endif

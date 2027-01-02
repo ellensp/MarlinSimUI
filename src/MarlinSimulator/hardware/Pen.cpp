@@ -20,7 +20,15 @@ static constexpr struct { float r, g, b; } inks[Pen::max_pens] = {
   { 0.95f, 0.45f, 0.02f },  // T4 orange
   { 0.50f, 0.15f, 0.65f },  // T5 purple
   { 0.00f, 0.60f, 0.65f },  // T6 teal
-  { 0.45f, 0.26f, 0.12f }   // T7 brown
+  { 0.45f, 0.26f, 0.12f },  // T7 brown
+  { 0.93f, 0.33f, 0.62f },  // T8 pink
+  { 0.35f, 0.70f, 0.95f },  // T9 sky blue
+  { 0.55f, 0.80f, 0.10f },  // T10 lime
+  { 0.95f, 0.75f, 0.05f },  // T11 yellow
+  { 0.45f, 0.45f, 0.48f },  // T12 gray
+  { 0.55f, 0.05f, 0.15f },  // T13 maroon
+  { 0.05f, 0.10f, 0.35f },  // T14 navy
+  { 0.45f, 0.50f, 0.05f }   // T15 olive
 };
 
 static const char* lift_name(const Pen::Lift lift) {
@@ -31,7 +39,7 @@ Pen::Pen(Lift lift, pin_type pin, size_t pen_count, std::function<int()> tool, g
   : VirtualPrinter::Component("Pen"), lift(lift), pin(pin), pen_count(std::clamp(pen_count, size_t(1), max_pens)), tool(std::move(tool)),
     paper_center(paper_center), paper_size(paper_size)
 {
-  for (size_t i = 0; i < max_pens; ++i) slots[i] = { { inks[i].r, inks[i].g, inks[i].b }, 0.7f };
+  for (size_t i = 0; i < max_pens; ++i) slots[i] = { { inks[i].r, inks[i].g, inks[i].b }, 0.7f, {} };
   actuator = target = lift == SERVO ? up_angle : 0.0f;
   if (lift != Z_AXIS) Gpio::attach(pin, [this](GpioEvent& ev) { this->pin_changed(ev); });
   instance = this;
@@ -39,6 +47,26 @@ Pen::Pen(Lift lift, pin_type pin, size_t pen_count, std::function<int()> tool, g
 
 Pen::~Pen() {
   if (instance == this) instance = nullptr;
+}
+
+void Pen::set_angles(const float up, const float down) {
+  std::scoped_lock lock(mutex);
+  up_angle = up;
+  down_angle = down;
+  if (!driven) actuator = target = up;
+}
+
+void Pen::set_dock(const Dock& d) {
+  std::scoped_lock lock(mutex);
+  dock = d;
+  held = -1;                                // The carriage starts empty, with every pen in its holder
+  docked = (1u << dock.count) - 1;
+}
+
+Pen::Dock Pen::docking() {
+  if (!instance) return {};
+  std::scoped_lock lock(instance->mutex);
+  return instance->dock;
 }
 
 double Pen::now_ms() {
@@ -96,9 +124,55 @@ float Pen::height() const {
 }
 
 // A pen tip has a little give (and a spring in most holders), so it writes just before it is all the way down
-bool Pen::touching() const { return lift == Z_AXIS ? position.z - touch_z <= 0.02f : driven && raise() <= 0.05f; }
+bool Pen::touching() const {
+  // A changer's carriage has no paper under it while it is in among the pens
+  if (dock.count && (held < 0 || (position[dock.axis] - dock.pos) * dock.away < dock.clearance - 0.5f)) return false;
+  return lift == Z_AXIS ? position.z - touch_z <= 0.02f : driven && raise() <= 0.05f;
+}
 
-int Pen::active_pen() const { return std::clamp(tool ? tool() : selected, 0, int(pen_count) - 1); }
+int Pen::active_pen() const {
+  if (dock.count) return std::max(held, 0);
+  return std::clamp(tool ? tool() : selected, 0, int(pen_count) - 1);
+}
+
+glm::vec2 Pen::tip() const { return glm::vec2(position) + slots[active_pen()].error; }
+
+//
+// The dock
+//
+void Pen::work_latch() {
+  if (!dock.count || !driven || !have_position) return;
+  const int row = 1 - dock.axis;
+  const float depth = (position[dock.axis] - dock.pos) * dock.away;
+  const bool among_pens = depth < dock.clearance - 0.5f;
+
+  int seated = -1;
+  bool hit = false;
+  for (size_t i = 0; i < dock.count; ++i) {
+    const float off = std::abs(position[row] - dock.slot[i]);
+    const bool occupied = docked & (1u << i);
+    if (off < 1.0f && std::abs(depth) < 1.0f) seated = int(i);
+    if (!occupied || !among_pens) continue;
+    if (off < 1.0f) { if (held >= 0) hit = true; }    // Carrying a pen into a holder that has one
+    else if (off < 12.0f) hit = true;                 // Coming at a docked pen from the side
+  }
+  if (hit && !colliding) ++collisions;
+  colliding = hit;
+
+  if (seated < 0) return;
+  const float down = dock.engage_angle > dock.release_angle ? 1.0f : -1.0f;  // The way the servo lowers
+  const uint32_t bit = 1u << seated;
+  if (held < 0 && (docked & bit) && (actuator - dock.engage_angle) * down >= -2.0f) {
+    held = seated;
+    docked &= ~bit;
+    ++pickups;
+  }
+  else if (held >= 0 && !(docked & bit) && (actuator - dock.release_angle) * down <= 2.0f) {
+    docked |= bit;
+    held = -1;
+    ++drops;
+  }
+}
 
 //
 // The ink
@@ -106,6 +180,7 @@ int Pen::active_pen() const { return std::clamp(tool ? tool() : selected, 0, int
 
 void Pen::follow_pen() {
   if (!have_position) return;
+  work_latch();
   const bool down = touching();
   if (in_stroke && (!down || strokes.back().pen != active_pen())) end_stroke();
   if (down && !in_stroke) begin_stroke();
@@ -113,7 +188,7 @@ void Pen::follow_pen() {
 
 void Pen::begin_stroke() {
   const int p = active_pen();
-  const glm::vec2 at { position.x, position.y };
+  const glm::vec2 at = tip();
   strokes.push_back({ p, slots[p].color, slots[p].width, { at }, at, 0.0, last_ms, last_ms });
   in_stroke = true;
   have_sleeve = false;
@@ -185,7 +260,8 @@ void Pen::observe(const glm::vec3& p) {
   pen.follow_pen();                          // It may have landed or lifted before this step
   pen.position = p;
   if (pen.lift == Z_AXIS) pen.follow_pen();  // ...or the step itself did it
-  if (pen.in_stroke) pen.extend_stroke({ p.x, p.y });
+  pen.work_latch();                            // The step may have seated the carriage
+  if (pen.in_stroke) pen.extend_stroke(pen.tip());
 }
 
 bool Pen::present() { return instance != nullptr; }
@@ -196,7 +272,11 @@ Pen::Look Pen::look() {
   std::scoped_lock lock(p.mutex);
   p.advance(now_ms());     // Swing on while nothing else happens
   p.follow_pen();
-  return { p.lift, p.height(), std::clamp(p.raise(), 0.0f, 1.0f), p.slots[p.active_pen()].color, p.paper, p.paper_center, p.paper_size };
+  Look l { p.lift, p.height(), std::clamp(p.raise(), 0.0f, 1.0f), p.slots[p.active_pen()].color, p.paper, p.paper_center, p.paper_size };
+  l.held = p.dock.count ? p.held : p.active_pen();
+  l.docked = p.docked;
+  for (size_t i = 0; i < max_pens; ++i) l.colors[i] = p.slots[i].color;
+  return l;
 }
 
 bool Pen::ink(Cursor& c, std::vector<Segment>& done, std::vector<Segment>& open) {
@@ -257,7 +337,9 @@ void Pen::ui_widget() {
   std::scoped_lock lock(mutex);
   advance(now_ms());
   const int active = active_pen();
-  ImGui::Text("Pen %d  %s  (%.1f mm)", active, touching() ? "DOWN" : "up", std::max(0.0f, height()));
+  if (dock.count && held < 0) ImGui::Text("No pen  (%.1f mm)", std::max(0.0f, height()));
+  else ImGui::Text("Pen %d  %s  (%.1f mm)", active, touching() ? "DOWN" : "up", std::max(0.0f, height()));
+  if (dock.count) ImGui::Text("%u picked up, %u dropped off, %u collisions", pickups, drops, collisions);
   if (lift == SERVO) ImGui::Text("Servo %.0f deg%s", actuator, driven ? "" : " (no signal yet)");
   else if (lift == SOLENOID) ImGui::Text("Solenoid %s", target > 0 ? "ON" : "off");
 
@@ -269,7 +351,7 @@ void Pen::ui_widget() {
     if (color_picker::swatch(caption, slots[i].color, int(i) == active ? color_picker::Mark::Active : color_picker::Mark::None, 30.0f)) end_stroke();
     ImGui::PopID();
   }
-  if (!tool && ImGui::SliderInt("Pen in Holder", &selected, 0, int(pen_count) - 1)) follow_pen();
+  if (!tool && !dock.count && ImGui::SliderInt("Pen in Holder", &selected, 0, int(pen_count) - 1)) follow_pen();
   if (ImGui::SliderFloat("Line Width", &slots[active].width, 0.1f, 10.0f, "%.1f mm")) end_stroke();
 
   ImGui::Separator();
@@ -311,6 +393,15 @@ void Pen::serialize(agent::JsonWriter& w) const {
   w.member("moving", actuator != target);
   w.member("pen", active_pen());
   w.member("pen_from_tool", bool(tool));
+  if (dock.count) {
+    w.key("changer"); w.begin_object();
+    w.member("held", held);
+    w.member("pickups", pickups); w.member("drops", drops); w.member("collisions", collisions);
+    w.key("docked"); w.begin_array();
+    for (size_t i = 0; i < dock.count; ++i) w.value(bool(docked & (1u << i)));
+    w.end_array();
+    w.end_object();
+  }
   if (lift == SERVO) {
     w.member("angle", actuator); w.member("target_angle", target);
     w.member("up_angle", up_angle); w.member("down_angle", down_angle);
@@ -371,7 +462,16 @@ bool Pen::apply(const agent::JsonValue& body, std::string& error) {
   std::string text;
 
   int slot = active_pen();
+  if (dock.count && body.get_double("held", v)) {   // Move a pen by hand: -1 puts the carried one back
+    if (!(v >= -1 && v < dock.count)) { error = "'held' must be -1 to " + std::to_string(dock.count - 1); return false; }
+    end_stroke();
+    if (held >= 0) docked |= 1u << held;
+    held = int(v);
+    if (held >= 0) docked &= ~(1u << held);
+    applied = true;
+  }
   if (body.get_double("pen", v)) {
+    if (dock.count) { error = "'pen' is set by the dock on this machine: send T<n>, or use 'held'"; return false; }
     if (tool) { error = "'pen' follows Marlin's active tool on this machine: send T<n>"; return false; }
     if (!(v >= 0 && v < pen_count)) { error = "'pen' must be 0 to " + std::to_string(pen_count - 1); return false; }
     selected = slot = int(v); applied = true;
@@ -391,6 +491,8 @@ bool Pen::apply(const agent::JsonValue& body, std::string& error) {
   };
   if (body.has("width_mm")) end_stroke();
   if (!number("width_mm", slots[slot].width, 0.05f, 50)) return false;
+  if (body.has("offset_x") || body.has("offset_y")) end_stroke();
+  if (!number("offset_x", slots[slot].error.x, -20, 20) || !number("offset_y", slots[slot].error.y, -20, 20)) return false;
   if (!number("up_angle", up_angle, 0, 180) || !number("down_angle", down_angle, 0, 180)) return false;
   if (!number("servo_deg_s", servo_speed, 1, 100000) || !number("lift_mm", lift_height, 0.5f, 50)) return false;
   if (!number("touch_z", touch_z, -100, 1000)) return false;

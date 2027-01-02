@@ -15,6 +15,10 @@
 // and line width. The pen in use is Marlin's active tool when it has more than one (T0, T1...). With a single
 // tool the user swaps pens, here with the "pen" setting.
 //
+// A pen changer (Marlin's PEN_CHANGER) keeps the pens in a dock. It is modelled from the hardware, not from what
+// Marlin believes: with the carriage seated at a holder, lowering the lift latches the pen there, and raising it
+// all the way lets the carried pen go. Moving along the holders while in among them is a collision.
+//
 // Times are Marlin's clock (Kernel::TimeControl), positions are Marlin's native frame in mm.
 //
 
@@ -32,10 +36,22 @@
 class Pen : public VirtualPrinter::Component {
 public:
   enum Lift { SERVO, SOLENOID, Z_AXIS };
-  static constexpr size_t max_pens = 8;
+  static constexpr size_t max_pens = 16;
+
+  // The dock of a pen changer, in Marlin's frame
+  struct Dock {
+    size_t count = 0;                       // No holders: no changer
+    int axis = 1;                           // The axis that moves into the dock: 0 = X, 1 = Y
+    float pos = 0, clearance = 30;          // Carriage position when seated, and the distance that clears the pens
+    float away = 1;                         // Direction on 'axis' from the dock toward the paper
+    float engage_angle = 0, release_angle = 0;
+    std::array<float, max_pens> slot {};    // Holder positions on the other axis
+  };
 
   // tool: Marlin's active tool, or nullptr when it has only one
   Pen(Lift lift, pin_type pin, size_t pen_count, std::function<int()> tool, glm::vec2 paper_center, glm::vec2 paper_size);
+  void set_angles(const float up, const float down);
+  void set_dock(const Dock& d);
   ~Pen() override;
 
   // From the kinematic update: the pen holder's position (Marlin's native frame, mm)
@@ -49,8 +65,12 @@ public:
     glm::vec3 color {};
     bool paper = false;
     glm::vec2 paper_center {}, paper_size {};
+    int held = 0;           // Pen changer: the pen on the carriage, or -1
+    uint32_t docked = 0;    // Pen changer: a bit for each occupied holder
+    std::array<glm::vec3, max_pens> colors {};
   };
   static bool present();
+  static Dock docking();
   static Look look();
 
   // The ink not yet drawn. A cursor from an older drawing restarts. 'open' is the line being drawn right now, from
@@ -65,7 +85,7 @@ public:
   bool apply(const agent::JsonValue& body, std::string& error) override;
 
 private:
-  struct Slot { glm::vec3 color; float width; };
+  struct Slot { glm::vec3 color; float width; glm::vec2 error; };  // error: where this tip is, from the carriage's
 
   struct Stroke {
     int pen;
@@ -88,6 +108,8 @@ private:
   bool touching() const;
   int active_pen() const;
   void follow_pen();                        // Begin or end a stroke as the pen lands, lifts or is swapped
+  void work_latch();                        // Pick up or drop a pen at the dock
+  glm::vec2 tip() const;                    // Where the active pen's tip is
   void begin_stroke();
   void extend_stroke(const glm::vec2 p);
   void end_stroke();
@@ -105,6 +127,13 @@ private:
   bool driven = false;                      // Marlin has set the pin. Until then the pen is parked up.
   float actuator = 0, target = 0;
   double last_ms = 0;
+
+  // Pen changer
+  Dock dock;
+  int held = -1;
+  uint32_t docked = 0;
+  uint32_t pickups = 0, drops = 0, collisions = 0;
+  bool colliding = true;                   // Where the carriage starts is not a collision it made
 
   // Settings (UI / agent)
   std::array<Slot, max_pens> slots;

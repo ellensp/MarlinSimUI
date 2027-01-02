@@ -476,6 +476,14 @@ void VirtualPrinter::build() {
 
   #if TEMP_SENSOR_BED
     root->add_component<Heater>("Bed Heater", HEATER_BED_PIN, TEMP_BED_PIN, heater_data{12, 1.2}, hotend_data{325, 824, 0.897}, adc_data{4700, 12});
+    #if HAS_BED_ZONES
+      // Marlin's BED_ZONES: a heater and a thermistor for each zone. Zone 0 is the Bed Heater above.
+      {
+        static const pin_type zone_heater_pins[] = BED_ZONE_HEATER_PINS, zone_sensor_pins[] = BED_ZONE_SENSOR_PINS;
+        for (int z = 1; z < BED_ZONES_COUNT; ++z)
+          root->add_component<Heater>("Bed Zone " + std::to_string(z) + " Heater", zone_heater_pins[z], zone_sensor_pins[z], heater_data{12, 1.2}, hotend_data{325, 824, 0.897}, adc_data{4700, 12});
+      }
+    #endif
   #endif
 
   #if TEMP_SENSOR_CHAMBER
@@ -649,7 +657,10 @@ void VirtualPrinter::build() {
         constexpr Pen::Lift pen_lift = Pen::Z_AXIS;
         const pin_type pen_pin = 0;
       #endif
-      #if EXTRUDERS > 1
+      #if ENABLED(PEN_CHANGER)
+        const size_t pens = PEN_CHANGER_PENS;
+        const std::function<int()> pen_tool = nullptr;  // The dock decides
+      #elif EXTRUDERS > 1
         const size_t pens = EXTRUDERS;
         const std::function<int()> pen_tool = [](){ return int(motion.extruder); };
       #else
@@ -658,8 +669,33 @@ void VirtualPrinter::build() {
       #endif
       // The paper leaves a margin around the edges. A hanging pen can't reach up near the motors.
       constexpr float paper_part = TERN(POLARGRAPH, 0.7f, 0.9f);
-      root->add_component<Pen>("Pen", pen_lift, pen_pin, pens, pen_tool,
-        glm::vec2{ X_CENTER, Y_CENTER }, glm::vec2{ X_BED_SIZE, Y_BED_SIZE } * paper_part);
+      // A pen changer's dock is outside the bed, so the bed is the drawing area and the paper reaches past it
+      #if ENABLED(PEN_CHANGER)
+        const glm::vec2 paper_center { X_BED_SIZE * 0.5f, Y_BED_SIZE * 0.5f }, paper_size { X_BED_SIZE + 10, Y_BED_SIZE + 10 };
+      #else
+        const glm::vec2 paper_center { X_CENTER, Y_CENTER }, paper_size = glm::vec2{ X_BED_SIZE, Y_BED_SIZE } * paper_part;
+      #endif
+      auto pen = root->add_component<Pen>("Pen", pen_lift, pen_pin, pens, pen_tool,
+        paper_center, paper_size);
+      #ifdef PEN_UP_ANGLE
+        pen->set_angles(PEN_UP_ANGLE, PEN_DOWN_ANGLE);   // Older Marlin has the menu's 90 and 50
+      #endif
+      #if ENABLED(PEN_CHANGER)
+        {
+          constexpr float slot_pos[] = PEN_CHANGER_SLOT_POS;
+          Pen::Dock dock;
+          dock.count = PEN_CHANGER_PENS;
+          dock.axis = int(CAT(PEN_CHANGER_DOCK_AXIS, _AXIS));
+          dock.pos = PEN_CHANGER_DOCK_POS;
+          dock.clearance = PEN_CHANGER_CLEARANCE;
+          dock.away = dock.pos < 0.5f * (dock.axis ? Y_MIN_POS + Y_MAX_POS : X_MIN_POS + X_MAX_POS) ? 1.0f : -1.0f;
+          dock.engage_angle = PEN_CHANGER_ENGAGE_ANGLE;
+          dock.release_angle = PEN_CHANGER_RELEASE_ANGLE;
+          for (size_t i = 0; i < dock.count; ++i) dock.slot[i] = slot_pos[i];
+          pen->set_dock(dock);
+        }
+      #endif
+      UNUSED(pen);
     }
   #endif
 
